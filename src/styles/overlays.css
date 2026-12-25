@@ -1,0 +1,439 @@
+/* Menus, dialogs, messages and drag feedback. */
+
+.menu {
+  position: fixed;
+  /* Above messages, which would otherwise swallow clicks. */
+  z-index: 75;
+  overflow: auto;
+  min-width: 210px;
+  max-width: 300px;
+  max-height: calc(100vh - 16px);
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--menu);
+  box-shadow: var(--shadow);
+  animation: menu-in 110ms ease-out;
+}
+
+@keyframes menu-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+}
+
+.menu:focus-visible {
+  outline: none;
+}
+
+.menu button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 6px;
+}
+
+.menu button:hover:not(:disabled),
+.menu button:focus-visible,
+.menu button[data-open] {
+  outline: none;
+  background: var(--pressed);
+}
+
+.menu button:disabled {
+  color: var(--faint);
+}
+
+.menu button.danger {
+  color: var(--danger);
+}
+
+.menu hr {
+  height: 1px;
+  margin: 5px 8px;
+  border: 0;
+  background: var(--line);
+}
+
+.menu-icon {
+  display: grid;
+  color: var(--dim);
+}
+
+.menu-icon:empty {
+  display: none;
+}
+
+.danger .menu-icon {
+  color: inherit;
+}
+
+.menu-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Dialogs */
+
+.dialog {
+  width: min(460px, calc(100vw - 48px));
+  max-height: calc(100vh - 64px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  animation: dialog-in var(--smooth);
+}
+
+.dialog[data-wide] {
+  width: min(660px, calc(100vw - 48px));
+}
+
+.dialog::backdrop {
+  background: rgb(0 0 0 / 0.55);
+  animation: appear 160ms;
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+}
+
+.dialog form {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 66px);
+}
+
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 14px 12px 24px;
+}
+
+.dialog h2 {
+  overflow: hidden;
+  font-size: 19px;
+  font-weight: 720;
+  letter-spacing: -0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  overflow: auto;
+  padding: 4px 24px 6px;
+}
+
+.dialog-body > p {
+  overflow-wrap: anywhere;
+}
+
+.dialog-error {
+  margin: 8px 24px 0;
+  color: var(--danger);
+}
+
+.dialog-note {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.dialog footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 16px 24px 20px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.field > span {
+  color: var(--dim);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.field select {
+  width: 100%;
+  max-width: none;
+}
+
+.field-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.choices {
+  display: grid;
+  gap: 8px;
+}
+
+.choice {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 10px;
+  background: var(--raised);
+  transition: box-shadow var(--quick), background var(--quick);
+}
+
+.choice:hover {
+  background: var(--raised-hover);
+}
+
+.choice input {
+  position: absolute;
+  opacity: 0;
+}
+
+.choice > svg {
+  margin-top: 1px;
+  color: var(--dim);
+}
+
+.choice:has(:checked) {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+.choice:has(:checked) > svg {
+  color: var(--accent-text);
+}
+
+.choice:has(:focus-visible) {
+  outline: 2px solid var(--accent-text);
+  outline-offset: 2px;
+}
+
+.choice strong,
+.choice small {
+  display: block;
+}
+
+.choice small {
+  color: var(--dim);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.row-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.edit-tracks {
+  display: grid;
+  grid-template-columns: 180px minmax(0, 1fr);
+  gap: 22px;
+}
+
+.edit-art {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.edit-art .artwork {
+  width: 100%;
+  border-radius: 10px;
+}
+
+.edit-art .mosaic .artwork {
+  border-radius: 0;
+}
+
+.edit-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.file-facts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px 14px;
+  font-size: 13px;
+}
+
+.file-facts dt {
+  color: var(--faint);
+}
+
+.file-facts dd {
+  color: var(--dim);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
+.report h3 {
+  margin-bottom: 6px;
+  font-size: 14px;
+}
+
+.report h3 span {
+  color: var(--faint);
+}
+
+.report li {
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+}
+
+.report strong,
+.report small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.report small {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+/* Messages */
+
+.toasts {
+  position: fixed;
+  z-index: 70;
+  bottom: 106px;
+  left: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  max-width: min(620px, calc(100vw - 40px));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 8px 7px 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--menu);
+  box-shadow: var(--shadow);
+  font-weight: 550;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+  animation: toast-in var(--smooth);
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+
+.toast[data-tone="error"]::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.toast .icon-button {
+  width: 28px;
+  height: 28px;
+}
+
+.toast-action {
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--accent-text);
+  font-weight: 650;
+}
+
+.toast-action:hover {
+  background: var(--hover);
+}
+
+/* Dragging */
+
+.drag-ghost {
+  position: fixed;
+  z-index: 80;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  max-width: 260px;
+  padding: 7px 13px;
+  border-radius: 8px;
+  background: var(--menu);
+  box-shadow: var(--shadow);
+  font-weight: 600;
+  opacity: 0.8;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.drag-ghost[data-allowed] {
+  background: var(--accent);
+  color: var(--on-accent);
+  opacity: 1;
+}
+
+.file-drop {
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  animation: appear 120ms;
+}
+
+.file-drop > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 44px 72px;
+  border: 2px dashed var(--accent);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--dim);
+}
+
+.file-drop svg {
+  margin-bottom: 10px;
+  color: var(--accent-text);
+}
+
+.file-drop strong {
+  color: var(--text);
+  font-size: 21px;
+}

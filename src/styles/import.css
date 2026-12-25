@@ -1,0 +1,723 @@
+/* Importing: the ways in, connected accounts, the review, and saved links. */
+
+.methods {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 12px;
+  margin-bottom: 34px;
+}
+
+.method {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 12px;
+  background: var(--raised);
+  text-align: left;
+  transition: background var(--quick);
+}
+
+.method:hover {
+  background: var(--raised-hover);
+}
+
+.method .page-icon {
+  width: 50px;
+  height: 50px;
+  border-radius: 12px;
+}
+
+.method > span:nth-child(2) {
+  display: grid;
+  flex: 1;
+  justify-items: start;
+  gap: 1px;
+  min-width: 0;
+}
+
+.method strong {
+  font-size: 15.5px;
+  font-weight: 680;
+}
+
+.method small,
+.link-field small,
+.setup small {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.method > svg {
+  flex: none;
+  color: var(--faint);
+}
+
+.chip {
+  overflow: hidden;
+  max-width: 100%;
+  padding: 2px 9px;
+  border-radius: 20px;
+  background: var(--hover);
+  color: var(--dim);
+  font-size: 12.5px;
+  font-style: normal;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.method .chip {
+  margin-top: 6px;
+}
+
+.chip[data-tone="good"],
+.chip[data-tone="busy"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.chip[data-tone="bad"] {
+  color: var(--danger);
+}
+
+.link-field {
+  display: grid;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 18px;
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.link-field label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 680;
+}
+
+.link-field label svg {
+  color: var(--accent-text);
+}
+
+.link-field > div {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.link-field textarea {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  background: var(--panel);
+  line-height: 20px;
+  resize: none;
+}
+
+.batches {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.batch-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-right: 6px;
+  border-radius: var(--radius-small);
+}
+
+.batch-row:hover {
+  background: var(--hover);
+}
+
+.batch-row > button:first-child {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  text-align: left;
+}
+
+.batch-row strong,
+.batch-row small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-row strong {
+  font-weight: 600;
+}
+
+.batch-row small {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+/* Choosing places, lists and songs */
+
+.places {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.place,
+.remote-list {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  padding: 11px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+  text-align: left;
+  transition: background var(--quick);
+}
+
+.place:hover,
+.remote-list:hover {
+  background: var(--raised-hover);
+}
+
+.place:has(:checked),
+.remote-list:has(:checked) {
+  background: var(--accent-soft);
+}
+
+.place svg {
+  flex: none;
+  color: var(--dim);
+}
+
+.place span,
+.remote-list > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.place strong,
+.place small,
+.remote-list strong,
+.remote-list small,
+.online-title strong,
+.online-title small,
+.import-state strong,
+.import-state small,
+.find-list strong,
+.find-list small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place strong,
+.remote-list strong,
+.online-title strong,
+.import-state strong,
+.find-list strong {
+  font-weight: 600;
+}
+
+.place small,
+.remote-list small,
+.online-title small,
+.import-state small,
+.find-list small {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.scan-option {
+  margin-bottom: 22px;
+}
+
+.remote-lists {
+  margin-bottom: 26px;
+}
+
+.remote-lists > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 8px;
+}
+
+.remote-list {
+  padding: 8px 8px 8px 14px;
+}
+
+.remote-list .artwork {
+  width: 46px;
+}
+
+.account-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.account-head .artwork {
+  width: 60px;
+}
+
+.find-list {
+  overflow: auto;
+  height: 300px;
+  margin: 0 -8px;
+}
+
+.find-list button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-small);
+  text-align: left;
+}
+
+.find-list button:hover {
+  background: var(--hover);
+}
+
+.find-list button[aria-checked="true"] {
+  background: var(--accent-soft);
+}
+
+.find-list button > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.find-list .artwork {
+  width: 38px;
+}
+
+.find-list time,
+.online-row time {
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.find-list > p {
+  padding: 20px 8px;
+  color: var(--dim);
+}
+
+/* Connecting an account */
+
+.setup {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+  max-width: 620px;
+  padding: 22px 24px 24px;
+  border-radius: 12px;
+  background: var(--raised);
+}
+
+.setup ol {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  list-style: none;
+}
+
+.setup li {
+  display: grid;
+  grid-template-columns: 26px 1fr;
+  gap: 11px;
+  line-height: 26px;
+  counter-increment: step;
+}
+
+.setup li::before {
+  content: counter(step);
+  height: 26px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 13px;
+  font-weight: 700;
+  text-align: center;
+}
+
+.copy-address {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 8px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.copy-address code {
+  font: 13px/26px ui-monospace, "Cascadia Mono", Consolas, monospace;
+  user-select: text;
+}
+
+.copy-address .icon-button {
+  width: 26px;
+  height: 26px;
+}
+
+.setup > .button:not(.primary),
+.setup .page-actions .button:not(.primary) {
+  background: var(--raised-hover);
+}
+
+.setup-fields {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  max-width: 420px;
+}
+
+.setup-fields input {
+  width: 100%;
+  background: var(--panel);
+}
+
+.setup .dialog-error {
+  margin: 0;
+}
+
+/* Rows of songs that are being imported, or only known by a link */
+
+.online-list {
+  position: relative;
+}
+
+.online-row {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  height: 58px;
+  padding: 0 10px;
+  border-radius: var(--radius-small);
+}
+
+.online-row:hover {
+  background: var(--hover);
+}
+
+.online-row .artwork {
+  width: 42px;
+}
+
+.online-title {
+  flex: 3 1 0;
+  min-width: 0;
+}
+
+.online-place {
+  width: 28px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.online-row .button,
+.online-row .quiet-button {
+  flex: none;
+}
+
+.source-link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.source-link:hover {
+  color: var(--text);
+  text-decoration: underline;
+}
+
+.gaps {
+  margin-top: 34px;
+}
+
+.gaps > p {
+  margin: -6px 0 10px;
+  color: var(--dim);
+}
+
+/* The review */
+
+.page:has(> .batch-page) {
+  display: flex;
+  flex-direction: column;
+}
+
+.batch-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
+.batch-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+
+.batch-head > .artwork {
+  width: 84px;
+}
+
+.batch-head > div:not(.artwork, .page-actions) {
+  flex: 1;
+  min-width: 0;
+}
+
+.batch-head h1 {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.batch-head p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+}
+
+.batch-head .batch-error {
+  color: var(--danger);
+}
+
+.batch-progress {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: 460px;
+  margin-top: 8px;
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.batch-progress .progress {
+  flex: 1;
+}
+
+.toolbar.sticky {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  margin: 0 calc(var(--inset) * -1) 8px;
+  padding: 0 var(--inset);
+  background: var(--panel);
+}
+
+.batch-page .toolbar.sticky > .check {
+  margin-left: 10px;
+}
+
+.batch-page .online-list {
+  flex: none;
+  margin-bottom: auto;
+}
+
+.import-row {
+  display: grid;
+  grid-template-columns: 17px 42px minmax(0, 3fr) minmax(0, 2fr) 44px 214px;
+}
+
+.import-list[data-files] .import-row {
+  grid-template-columns: 17px 42px minmax(0, 3fr) minmax(0, 2fr) 44px 60px;
+}
+
+.import-row time {
+  text-align: right;
+}
+
+/* The reason is what matters here. */
+.import-row[data-status="failed"] .import-state {
+  grid-column: 4 / -1;
+}
+
+.import-row[data-status="failed"] :is(time, .import-actions) {
+  display: none;
+}
+
+.import-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 13px;
+}
+
+.import-pick {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 17px;
+}
+
+.import-pick svg {
+  color: var(--accent-text);
+}
+
+.import-state {
+  flex: 2 1 0;
+  min-width: 0;
+}
+
+.import-state strong {
+  color: var(--dim);
+  font-size: 13.5px;
+}
+
+.import-state[data-tone="good"] strong {
+  color: var(--accent-text);
+}
+
+.import-state[data-tone="warn"] strong {
+  color: var(--text);
+}
+
+.import-state[data-tone="bad"] strong {
+  color: var(--danger);
+}
+
+.import-state .progress {
+  display: block;
+  margin: 5px 0 0;
+}
+
+.import-state .progress span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.match-buttons {
+  display: flex;
+  flex: none;
+}
+
+.import-footer {
+  position: sticky;
+  z-index: 3;
+  bottom: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 20px;
+  margin: 18px calc(var(--inset) * -1) -40px;
+  padding: 14px var(--inset) 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+body:has(.import-footer) .toasts {
+  bottom: 196px;
+}
+
+.import-footer > .button {
+  flex: none;
+}
+
+.import-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 16px;
+  min-width: 0;
+}
+
+.import-options .field {
+  width: 190px;
+}
+
+.import-checks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  min-height: 36px;
+}
+
+@container (max-width: 760px) {
+  .import-row .source-link,
+  .import-row time {
+    display: none;
+  }
+
+  .import-row,
+  .import-list[data-files] .import-row {
+    grid-template-columns: 17px 42px minmax(0, 3fr) minmax(0, 2fr) auto;
+  }
+}
+
+@container (max-width: 520px) {
+  .online-row .source-link,
+  .online-row > .quiet-button {
+    display: none;
+  }
+
+  .batch-head {
+    flex-wrap: wrap;
+  }
+
+  .import-row,
+  .import-list[data-files] .import-row {
+    grid-template: 1fr 1fr / 17px 42px minmax(0, 1fr) auto;
+    row-gap: 0;
+  }
+
+  .import-row > * {
+    grid-row: 1 / -1;
+  }
+
+  /* What happens with the song takes the place of the artist. */
+  .import-row .online-title {
+    grid-row: 1;
+    align-self: end;
+  }
+
+  .import-row .import-state,
+  .import-row[data-status="failed"] .import-state {
+    grid-row: 2;
+    grid-column: 3;
+    align-self: start;
+  }
+
+  .import-row[data-status="failed"] .import-state {
+    grid-column: 3 / -1;
+  }
+
+  .import-row .online-title small,
+  .import-row:not([data-status="failed"]) .import-state small,
+  .import-row[data-status="failed"] .import-state strong {
+    display: none;
+  }
+
+  .import-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .import-options .field {
+    flex: 1 1 140px;
+    width: auto;
+  }
+}

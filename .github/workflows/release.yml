@@ -1,0 +1,47 @@
+# Push a tag such as v0.2.0 to build the installer and draft a release with it.
+# The tag has to match the version in package.json.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Compare tag and version
+        run: |
+          version="v$(node -p "require('./package.json').version")"
+          if [ "$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but package.json says $version"
+            exit 1
+          fi
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - run: npm test
+      - run: npx tauri build
+        env:
+          # Optional repository variable, see .env.example.
+          AUDIFY_SPOTIFY_CLIENT_ID: ${{ vars.AUDIFY_SPOTIFY_CLIENT_ID }}
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd src-tauri/target/release/bundle/nsis
+          sha256sum *.exe > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" *.exe SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Audify $GITHUB_REF_NAME"

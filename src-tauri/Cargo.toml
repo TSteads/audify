@@ -1,0 +1,78 @@
+[package]
+name = "audify"
+version = "0.1.0"
+description = "A local-first desktop music player for Windows"
+authors = ["Audify contributors"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+
+[lib]
+name = "audify_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.7", features = [] }
+
+[dependencies]
+# Application shell
+tauri = { version = "2.12", features = ["tray-icon", "protocol-asset", "image-png"] }
+tauri-plugin-autostart = "2.7"
+tauri-plugin-dialog = "2.8"
+tauri-plugin-global-shortcut = "2.4"
+tauri-plugin-log = "2.10"
+tauri-plugin-notification = "2.8"
+tauri-plugin-opener = "2.7"
+tauri-plugin-single-instance = "2.5"
+
+# Audio
+cpal = "0.18"
+rtrb = "0.4"
+symphonia = { version = "0.6", default-features = false, features = [
+    "opt-simd", "all-meta", "aac", "adpcm", "aiff", "alac", "caf", "flac",
+    "isomp4", "mkv", "mp2", "mp3", "ogg", "pcm", "vorbis", "wav",
+] }
+souvlaki = "0.9"
+
+# Library
+blake3 = "1.8"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
+lofty = "0.26"
+rusqlite = { version = "0.44", features = ["bundled"] }
+trash = "5.4"
+unicode-normalization = "0.1"
+walkdir = "3.1"
+
+# Support
+log = "0.4"
+parking_lot = "0.12"
+rand = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+# Online sources and accounts
+base64 = "0.22"
+sha2 = "0.11"
+ureq = { version = "3", default-features = false, features = ["gzip", "json", "native-tls"] }
+url = "2"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+# Audio decoding is unusably slow without optimisation, so dependencies are
+# always optimised, even in development builds.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+opt-level = 3
+strip = "symbols"
+panic = "unwind"

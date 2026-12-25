@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- An "A" whose crossbar is a small level meter. -->
+  <defs>
+    <linearGradient id="tile" x1="0.1" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#262e36"/>
+      <stop offset="1" stop-color="#0b0e11"/>
+    </linearGradient>
+    <linearGradient id="letter" gradientUnits="userSpaceOnUse" x1="260" y1="180" x2="800" y2="860">
+      <stop offset="0" stop-color="#a9eaff"/>
+      <stop offset="0.45" stop-color="#5cc3ee"/>
+      <stop offset="1" stop-color="#2478bd"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#tile)"/>
+  <rect x="35" y="35" width="954" height="954" rx="221" fill="none" stroke="#fff" stroke-opacity=".08" stroke-width="6"/>
+  <path d="M216 790 L512 244 L808 790" fill="none" stroke="url(#letter)" stroke-width="124" stroke-linecap="round" stroke-linejoin="round"/>
+  <g stroke="#f3f8fb" stroke-width="58" stroke-linecap="round">
+    <path d="M412 742v78"/>
+    <path d="M512 584v236"/>
+    <path d="M612 682v138"/>
+  </g>
+</svg>
