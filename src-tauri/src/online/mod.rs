@@ -1,5 +1,6 @@
 //! Everything that talks to the internet: looking up links, permitted
-//! downloads, and the Spotify and SoundCloud accounts.
+//! downloads, and the Spotify, SoundCloud and
+//! YouTube accounts.
 //!
 //! Only official interfaces are used. Audio is downloaded solely from direct
 //! links and from archive.org, never from YouTube, Spotify or SoundCloud,
@@ -10,9 +11,11 @@ pub mod download;
 pub mod http;
 pub mod links;
 pub mod oauth;
+pub mod player_page;
 pub mod secrets;
 pub mod soundcloud;
 pub mod spotify;
+pub mod youtube;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,22 +24,29 @@ use serde::{Deserialize, Serialize};
 pub enum Service {
     Spotify,
     Soundcloud,
+    Youtube,
 }
 
 impl Service {
-    pub const ALL: [Self; 2] = [Self::Spotify, Self::Soundcloud];
+    pub const ALL: [Self; 3] = [Self::Spotify, Self::Soundcloud, Self::Youtube];
 
     pub fn key(self) -> &'static str {
         match self {
             Self::Spotify => "spotify",
             Self::Soundcloud => "soundcloud",
+            Self::Youtube => "youtube",
         }
     }
     pub fn name(self) -> &'static str {
         match self {
             Self::Spotify => "Spotify",
             Self::Soundcloud => "SoundCloud",
+            Self::Youtube => "YouTube",
         }
+    }
+    /// Whether signing in needs a client secret besides the client ID.
+    pub fn needs_secret(self) -> bool {
+        self != Self::Spotify
     }
 }
 

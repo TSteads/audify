@@ -1,23 +1,42 @@
 /* The frame around the pages: title bar, sidebar, queue and player. */
 
+/* The columns and what is in them come from `gridOf`, as the user can move the
+   panels. "Wanted" is the size they were dragged to, which can be too much for
+   the window: the pages keep 340px, plus 32px for the gaps. */
 .shell {
+  --sidebar-usual: 244px;
+  --queue-usual: 312px;
+  --queue-least: 0px;
+  --sidebar-width: 0px;
+  --topbar-start: var(--sidebar-usual);
+  --queue-width: clamp(
+    240px,
+    var(--queue-wanted, var(--queue-usual)),
+    100vw - var(--sidebar-width) - 372px
+  );
+  --player-height: clamp(204px, var(--player-wanted, 204px), 55vh);
   display: grid;
-  grid-template:
-    "topbar topbar topbar" 52px
-    "sidebar content queue" minmax(0, 1fr)
-    "player player player" auto / 244px minmax(0, 1fr) auto;
+  grid-template-rows: 52px minmax(0, 1fr) auto auto;
   gap: 0 var(--gap);
   height: 100%;
   padding: 0 var(--gap);
 }
 
-.shell:not([data-queue]) {
-  grid-template-columns: 244px minmax(0, 1fr) 0;
-  column-gap: 0;
+.shell[data-queue] {
+  --queue-least: 240px;
 }
 
-.shell:not([data-queue]) .content {
-  margin-left: var(--gap);
+.shell[data-sidebar] {
+  --sidebar-width: clamp(
+    208px,
+    var(--sidebar-wanted, var(--sidebar-usual)),
+    100vw - var(--queue-least) - 372px
+  );
+}
+
+/* The search field starts where the pages do. */
+.shell[data-first="sidebar"] {
+  --topbar-start: min(var(--sidebar-width), 100vw - 560px);
 }
 
 .content {
@@ -26,12 +45,126 @@
   overflow: hidden auto;
 }
 
+/* Edges to drag, in the gaps between the panels */
+
+.panel-edge {
+  z-index: 5;
+  grid-row: 2 / 4;
+  align-self: stretch;
+  justify-self: end;
+  width: var(--gap);
+  margin-right: calc(var(--gap) * -1);
+  cursor: ew-resize;
+}
+
+.panel-edge[data-side="right"] {
+  justify-self: start;
+  margin-right: 0;
+  margin-left: calc(var(--gap) * -1);
+}
+
+.player-edge {
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: var(--gap);
+  cursor: ns-resize;
+}
+
+.panel-edge,
+.player-edge {
+  display: grid;
+  place-items: center;
+  touch-action: none;
+}
+
+.panel-edge::after,
+.player-edge::after {
+  content: "";
+  width: 3px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transition: opacity var(--quick);
+}
+
+.player-edge::after {
+  width: 100%;
+  height: 3px;
+}
+
+.panel-edge:is(:hover, :active, :focus-visible)::after,
+.player-edge:is(:hover, :active, :focus-visible)::after {
+  opacity: 1;
+}
+
+.panel-edge:focus-visible,
+.player-edge:focus-visible {
+  outline: none;
+}
+
+.panel-grip {
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 14px;
+  margin: -6px 0 0;
+  color: var(--faint);
+  cursor: grab;
+}
+
+.panel-grip svg {
+  opacity: 0.55;
+  transition: opacity var(--quick);
+}
+
+.panel-grip:hover svg {
+  opacity: 1;
+}
+
+.queue-head,
+.online-player header {
+  cursor: grab;
+}
+
+/* Where a dragged panel will go */
+.panel-drop {
+  z-index: 6;
+  grid-row: 2 / 4;
+  width: 4px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.panel-drop[data-place="before"] {
+  justify-self: start;
+  margin-left: calc((var(--gap) + 4px) / -2);
+}
+
+.panel-drop[data-place="after"] {
+  justify-self: end;
+  margin-right: calc((var(--gap) + 4px) / -2);
+}
+
+.panel-drop[data-place="inside"] {
+  align-self: end;
+  width: 100%;
+  height: 45%;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+}
+
 /* Title bar */
 
 .topbar {
   grid-area: topbar;
   display: grid;
-  grid-template-columns: 244px minmax(180px, 440px) minmax(max-content, 1fr);
+  grid-template-columns: var(--topbar-start) minmax(180px, 440px) minmax(max-content, 1fr);
   align-items: center;
   gap: var(--gap);
   margin-right: calc(var(--gap) * -1);
@@ -44,6 +177,11 @@
   height: 100%;
 }
 
+.topbar-start {
+  /* The three lines stand above the icons of the tabs. */
+  padding-left: 12px;
+}
+
 .topbar-end {
   justify-content: flex-end;
   gap: 6px;
@@ -52,9 +190,9 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   flex: 1;
-  padding-left: 10px;
+  padding-left: 6px;
   font-size: 16px;
   font-weight: 750;
   letter-spacing: -0.015em;
@@ -117,8 +255,7 @@
 
 .window-controls {
   display: flex;
-  align-self: flex-start;
-  height: 40px;
+  height: 100%;
   margin-left: 6px;
 }
 
@@ -148,6 +285,10 @@
 
 /* Sidebar */
 
+.nav-list li {
+  position: relative;
+}
+
 .sidebar button:focus-visible {
   outline-offset: -2px;
 }
@@ -156,6 +297,7 @@
   grid-area: sidebar;
   display: flex;
   flex-direction: column;
+  overflow: hidden auto;
   min-height: 0;
   padding: 8px;
   background: var(--sidebar);
@@ -191,7 +333,8 @@
   display: flex;
   flex-direction: column;
   flex: 1;
-  min-height: 0;
+  /* In a low window the whole sidebar scrolls instead. */
+  min-height: 170px;
   margin-top: 8px;
   border-top: 1px solid var(--line);
 }
@@ -395,15 +538,19 @@
   grid-area: queue;
   display: flex;
   flex-direction: column;
-  width: 312px;
+  min-width: 0;
   min-height: 0;
   animation: enter-right var(--smooth);
+}
+
+.shell[data-first="queue"] .queue {
+  --from: -16px;
 }
 
 @keyframes enter-right {
   from {
     opacity: 0;
-    transform: translateX(16px);
+    transform: translateX(var(--from, 16px));
   }
 }
 
@@ -481,6 +628,87 @@
   font-size: 13px;
 }
 
+/* The players of YouTube, SoundCloud and Spotify. Nothing may cover them, and
+   YouTube wants at least 200 by 200 pixels. */
+
+.online-player {
+  position: relative;
+  grid-area: online;
+  display: grid;
+  gap: var(--gap);
+  padding-top: var(--gap);
+}
+
+.online-player section {
+  overflow: hidden;
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+
+.online-player header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 5px 0 14px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.online-player header span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.online-player iframe {
+  display: block;
+  width: 100%;
+  height: var(--player-height);
+  border: 0;
+  background: #000;
+}
+
+/* The height of Spotify's own player. */
+.online-player [data-service="spotify"] iframe {
+  height: 152px;
+  background: none;
+}
+
+.online-player p {
+  margin: 0;
+  padding: 9px 14px 11px;
+  color: var(--dim);
+  font-size: 13px;
+}
+
+/* In the corner of the page, also while the panel it belongs to is hidden. */
+.shell[data-player="corner"] .online-player {
+  z-index: 4;
+  grid-area: content;
+  align-self: end;
+  justify-self: start;
+  width: min(var(--player-height) * 1.47, 100% - 24px);
+  margin: 0 0 12px 12px;
+  padding: 0;
+}
+
+.shell[data-player="corner"] .player-edge {
+  top: calc(var(--gap) / -2);
+}
+
+.shell[data-player="corner"] .online-player section {
+  border: 1px solid var(--line);
+  background: var(--raised);
+  box-shadow: var(--art-shadow);
+}
+
+/* Room to scroll the last rows out from behind it. */
+.shell[data-player="corner"]:has(.online-player) .page {
+  padding-bottom: calc(var(--player-height) + 86px);
+}
+
 /* Player */
 
 .player {
@@ -533,7 +761,7 @@
   white-space: nowrap;
 }
 
-.now-text .text-link {
+.now-text .artist-links {
   font-size: 13px;
 }
 
@@ -755,19 +983,12 @@
 
 @media (max-width: 1080px) {
   .shell {
-    grid-template-columns: 208px minmax(0, 1fr) auto;
-  }
-
-  .shell:not([data-queue]) {
-    grid-template-columns: 208px minmax(0, 1fr) 0;
+    --sidebar-usual: 208px;
+    --queue-usual: 270px;
   }
 
   .topbar {
-    grid-template-columns: 208px minmax(150px, 400px) minmax(max-content, 1fr);
-  }
-
-  .queue {
-    width: 270px;
+    grid-template-columns: var(--topbar-start) minmax(150px, 400px) minmax(max-content, 1fr);
   }
 
   .player {
@@ -777,4 +998,8 @@
   .volume {
     width: 110px;
   }
+}
+
+.volume[data-fixed] .volume-bar {
+  opacity: 0.45;
 }

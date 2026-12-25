@@ -370,6 +370,7 @@
 }
 
 .toast-action {
+  flex: none;
   padding: 4px 8px;
   border-radius: 6px;
   color: var(--accent-text);
@@ -436,4 +437,43 @@
 .file-drop strong {
   color: var(--text);
   font-size: 21px;
+}
+
+/* The question about online covers */
+
+.cover-notice {
+  position: fixed;
+  z-index: 60;
+  right: 20px;
+  bottom: 106px;
+  display: grid;
+  gap: 10px;
+  width: min(420px, calc(100vw - 40px));
+  padding: 18px 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--menu);
+  box-shadow: var(--shadow);
+}
+
+.cover-notice h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.cover-notice p {
+  margin: 0;
+  color: var(--dim);
+  font-size: 14px;
+}
+
+.cover-notice .button {
+  background: var(--pressed);
+}
+
+.cover-notice > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
 }

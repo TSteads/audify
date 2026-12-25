@@ -1,17 +1,21 @@
-import { CircleCheck, Clock3, Heart, Library, ListFilter, Music2, Shuffle, Sparkles } from "lucide-react";
+import { CircleCheck, Clock3, FolderOpen, HardDrive, Heart, Library, ListFilter, Music2, Shuffle, Sparkles } from "lucide-react";
 import { type ReactNode, useDeferredValue, useState } from "react";
 
 import type { Scroller } from "../App";
 import { AlbumCard, ArtistCard, CardGrid, GenreCard } from "../components/Cards";
 import { EmptyState, Loading, PlayButton } from "../components/controls";
+import { serviceLabel, useSongService } from "../components/ServiceTabs";
 import { type Column, TrackList } from "../components/TrackList";
 import { api } from "../lib/api";
 import { count, length } from "../lib/format";
-import type { Sort, TrackSource } from "../lib/types";
+import type { Sort, SortKey, TrackSource } from "../lib/types";
 import { pickFiles, pickFolders } from "../state/importing";
 import { type Topic, useQuery } from "../state/library";
 import { type LibraryTab, navigate } from "../state/nav";
 import { player, usePlayer } from "../state/player";
+import { useSetting } from "../state/settings";
+import { attempt } from "../state/ui";
+import { ImportButtons } from "./import/From";
 
 export function PageError({ message }: { message: string }) {
   return (
@@ -23,23 +27,26 @@ export function PageError({ message }: { message: string }) {
 
 export function EmptyLibrary() {
   return (
-    <EmptyState
-      icon={Library}
-      title="Bring in your music"
-      actions={
-        <>
-          <button type="button" className="button primary" onClick={() => void pickFolders()}>
-            Choose folders
-          </button>
-          <button type="button" className="button" onClick={() => void pickFiles()}>
-            Choose files
-          </button>
-        </>
-      }
-    >
-      Import MP3, FLAC, M4A, OGG, WAV and more, or drag files and folders anywhere into this window.
-      Nothing leaves your computer.
-    </EmptyState>
+    <>
+      <ImportButtons />
+      <EmptyState
+        icon={Library}
+        title="Bring in your music"
+        actions={
+          <>
+            <button type="button" className="button primary" onClick={() => void pickFolders()}>
+              Choose folders
+            </button>
+            <button type="button" className="button" onClick={() => void pickFiles()}>
+              Choose files
+            </button>
+          </>
+        }
+      >
+        Import MP3, FLAC, M4A, OGG, WAV and more, or drag files and folders anywhere into this window.
+        Nothing leaves your computer.
+      </EmptyState>
+    </>
   );
 }
 
@@ -59,6 +66,15 @@ export function FilterField({ value, onChange }: { value: string; onChange: (v: 
   );
 }
 
+/** As in `src-tauri/src/library/mod.rs`. */
+const UNKNOWN_ARTIST = "Unknown artist";
+
+export interface SortOption {
+  label: string;
+  /** Nothing for the natural order of the page. */
+  sort: Sort | null;
+}
+
 interface SongsProps {
   source: TrackSource;
   contextKey: string;
@@ -71,41 +87,52 @@ interface SongsProps {
   empty: ReactNode;
   /** Off where the page header already gives the number and length. */
   summary?: boolean;
+  /** Orders to pick from a list, besides the column headings. */
+  sorts?: SortOption[];
   /** Extra buttons beside play and shuffle. */
   tools?: ReactNode;
+  /** Offers a tab for each music service, and remembers the choice by this name. */
+  services?: string;
 }
 
 /** Play controls, a filter and the list, as used on most song pages. */
 export function Songs(props: SongsProps) {
   const { source, contextKey, label, scroller, columns, numbered, empty, tools } = props;
-  const { topics = ["tracks"], sortable = true, summary = true } = props;
+  const { topics = ["tracks"], sortable = true, summary = true, sorts } = props;
   const [sort, setSort] = useState<Sort | null>(null);
   const [text, setText] = useState("");
   const filter = useDeferredValue(text.trim());
+  const { service, tabs } = useSongService(props.services);
   const { data, error } = useQuery(
-    JSON.stringify([source, sort, filter]),
-    () => api.trackIds(source, sort, filter),
+    JSON.stringify([source, sort, filter, service]),
+    () => api.trackIds(source, sort, filter, service),
     topics,
   );
   // Keep showing the old list while a new order or filter loads.
   const [shown, setShown] = useState(data);
   if (data && data !== shown) setShown(data);
 
-  const isCurrent = usePlayer((s) => s.context?.key === contextKey && s.track !== null);
+  const context = {
+    key: service ? `${contextKey}@${service}` : contextKey,
+    label: service ? `${label}, ${serviceLabel(service)}` : label,
+  };
+  const isCurrent = usePlayer((s) => s.context?.key === context.key && s.track !== null);
   const playing = usePlayer((s) => isCurrent && s.playing);
 
   if (error) return <PageError message={error} />;
   if (!shown) return <Loading />;
-  if (shown.ids.length === 0 && !filter) return <>{empty}</>;
-  const context = { key: contextKey, label };
+  if (shown.ids.length === 0 && !filter && Object.keys(shown.services).length === 0) {
+    return <>{empty}</>;
+  }
   return (
     <>
+      {tabs(shown.services)}
       <div className="toolbar">
         <PlayButton
           playing={playing}
           disabled={shown.ids.length === 0}
           onClick={() =>
-            isCurrent ? player.toggle() : player.play(shown.ids, 0, context, false)
+            isCurrent ? player.toggle() : player.play(shown.ids, undefined, context)
           }
         />
         <button
@@ -124,10 +151,14 @@ export function Songs(props: SongsProps) {
           </span>
         )}
         <FilterField value={text} onChange={setText} />
+        {sorts && <SortSelect sorts={sorts} sort={sort} onSort={setSort} />}
       </div>
       {shown.ids.length === 0 ? (
-        <EmptyState icon={ListFilter} title="No matches">
-          Nothing here matches “{filter}”.
+        <EmptyState
+          icon={ListFilter}
+          title={filter ? "No matches" : `Nothing from ${serviceLabel(service ?? "")} here`}
+        >
+          {filter && `Nothing here matches “${filter}”.`}
         </EmptyState>
       ) : (
         <TrackList
@@ -142,6 +173,51 @@ export function Songs(props: SongsProps) {
       )}
     </>
   );
+}
+
+function SortSelect({
+  sorts,
+  sort,
+  onSort,
+}: {
+  sorts: SortOption[];
+  sort: Sort | null;
+  onSort: (sort: Sort | null) => void;
+}) {
+  const picked = sorts.findIndex((o) => o.sort?.key === sort?.key && o.sort?.desc === sort?.desc);
+  return (
+    <select
+      className="select"
+      aria-label="Sort by"
+      value={picked}
+      onChange={(event) => onSort(sorts[Number(event.target.value)].sort)}
+    >
+      {picked < 0 && <option value={-1}>Other</option>}
+      {sorts.map((option, i) => (
+        <option key={option.label} value={i}>
+          {option.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+/** The orders of a long list of songs. `first` names its natural one. */
+function songSorts(first: string, skip?: SortKey): SortOption[] {
+  const orders: { label: string; sort: Sort }[] = [
+    { label: "Title", sort: { key: "title", desc: false } },
+    { label: "Artist", sort: { key: "artist", desc: false } },
+    { label: "Album", sort: { key: "album", desc: false } },
+    { label: "Recently added", sort: { key: "addedAt", desc: true } },
+    { label: "Oldest first", sort: { key: "addedAt", desc: false } },
+    { label: "Most played", sort: { key: "playCount", desc: true } },
+    { label: "Longest", sort: { key: "duration", desc: true } },
+    { label: "Shortest", sort: { key: "duration", desc: false } },
+  ];
+  return [
+    { label: first, sort: null },
+    ...orders.filter((o) => o.sort.key !== skip || o.sort.desc !== (skip === "addedAt")),
+  ];
 }
 
 const TABS: { id: LibraryTab; label: string }[] = [
@@ -176,6 +252,8 @@ export function LibraryPage({ tab, scroller }: { tab: LibraryTab; scroller: Scro
           source={{ type: "all" }}
           contextKey="library:songs"
           label="Your Library"
+          services="library"
+          sorts={songSorts("Title", "title")}
           scroller={scroller}
           empty={<EmptyLibrary />}
         />
@@ -185,6 +263,8 @@ export function LibraryPage({ tab, scroller }: { tab: LibraryTab; scroller: Scro
           source={{ type: "recentlyAdded" }}
           contextKey="library:added"
           label="Recently added"
+          services="library"
+          sorts={songSorts("Recently added", "addedAt")}
           scroller={scroller}
           empty={<EmptyLibrary />}
         />
@@ -198,6 +278,7 @@ export function LibraryPage({ tab, scroller }: { tab: LibraryTab; scroller: Scro
 
 /** A filterable, sortable grid. */
 function Grid<T>({
+  tabs,
   items,
   error,
   noun,
@@ -208,6 +289,7 @@ function Grid<T>({
   scroller,
   empty,
 }: {
+  tabs?: ReactNode;
   items: T[] | undefined;
   error: string | null;
   noun: string;
@@ -221,14 +303,29 @@ function Grid<T>({
   const [text, setText] = useState("");
   const [order, setOrder] = useState(0);
   if (error) return <PageError message={error} />;
-  if (!items) return <Loading />;
-  if (items.length === 0) return <>{empty}</>;
+  if (!items) {
+    return (
+      <>
+        {tabs}
+        <Loading />
+      </>
+    );
+  }
+  if (items.length === 0) {
+    return (
+      <>
+        {tabs}
+        {empty}
+      </>
+    );
+  }
   const query = text.trim().toLowerCase();
   const { compare } = orders[order];
   let shown = query ? items.filter((i) => matches(i).toLowerCase().includes(query)) : items;
   if (compare) shown = [...shown].sort(compare);
   return (
     <>
+      {tabs}
       <div className="toolbar">
         <span className="toolbar-note">{count(shown.length, noun)}</span>
         <span className="spacer" />
@@ -252,9 +349,11 @@ function Grid<T>({
 }
 
 function Albums({ scroller }: { scroller: Scroller }) {
-  const { data, error } = useQuery("albums", api.albums, ["tracks"]);
+  const { service, tabs } = useSongService("library");
+  const { data, error } = useQuery(`albums:${service}`, () => api.albums(service), ["tracks"]);
   return (
     <Grid
+      tabs={tabs()}
       items={data}
       error={error}
       noun="album"
@@ -268,25 +367,40 @@ function Albums({ scroller }: { scroller: Scroller }) {
       keyOf={(a) => a.id}
       render={(a) => <AlbumCard album={a} />}
       scroller={scroller}
-      empty={<NoGroups what="albums" />}
+      empty={<NoGroups what="albums" service={service} />}
     />
   );
 }
 
 function Artists({ scroller }: { scroller: Scroller }) {
-  const { data, error } = useQuery("artists", api.artists, ["tracks"]);
+  const { service, tabs } = useSongService("library");
+  const { data, error } = useQuery(
+    `artists:${service}`,
+    () => api.artists(service),
+    ["tracks", "history"],
+  );
   return (
     <Grid
+      tabs={tabs()}
       items={data}
       error={error}
       noun="artist"
       matches={(a) => a.name}
       orders={[
         { label: "Name" },
+        {
+          label: "Most popular",
+          // Songs without an artist are nobody's.
+          compare: (a, b) =>
+            Number(a.name === UNKNOWN_ARTIST) - Number(b.name === UNKNOWN_ARTIST) ||
+            b.plays - a.plays ||
+            b.seconds - a.seconds ||
+            b.trackCount - a.trackCount,
+        },
         { label: "Most songs", compare: (a, b) => b.trackCount - a.trackCount },
       ]}
       keyOf={(a) => a.id}
-      render={(a) => <ArtistCard artist={a} />}
+      render={(a) => <ArtistCard artist={a} plays />}
       scroller={scroller}
       empty={<EmptyLibrary />}
     />
@@ -294,9 +408,11 @@ function Artists({ scroller }: { scroller: Scroller }) {
 }
 
 function Genres({ scroller }: { scroller: Scroller }) {
-  const { data, error } = useQuery("genres", api.genres, ["tracks"]);
+  const { service, tabs } = useSongService("library");
+  const { data, error } = useQuery(`genres:${service}`, () => api.genres(service), ["tracks"]);
   return (
     <Grid
+      tabs={tabs()}
       items={data}
       error={error}
       noun="genre"
@@ -308,18 +424,21 @@ function Genres({ scroller }: { scroller: Scroller }) {
       keyOf={(g) => g.name}
       render={(g) => <GenreCard genre={g} />}
       scroller={scroller}
-      empty={<NoGroups what="genres" />}
+      empty={<NoGroups what="genres" service={service} />}
     />
   );
 }
 
-function NoGroups({ what }: { what: string }) {
+function NoGroups({ what, service }: { what: string; service: string | null }) {
   const { data } = useQuery("stats", api.stats, ["tracks"]);
   if (!data) return <Loading />;
   if (data.tracks === 0) return <EmptyLibrary />;
   return (
-    <EmptyState icon={Sparkles} title={`No ${what} yet`}>
-      Your songs don’t name any {what}. Select some songs and choose Edit to fill that in.
+    <EmptyState
+      icon={Sparkles}
+      title={service ? `No ${what} from ${serviceLabel(service)}` : `No ${what} yet`}
+    >
+      {service ? "These" : "Your"} songs don’t name any {what}. Select some songs and choose Edit to fill that in.
     </EmptyState>
   );
 }
@@ -352,6 +471,8 @@ export function RecentPage({ scroller }: { scroller: Scroller }) {
         source={{ type: "recentlyPlayed" }}
         contextKey="recent"
         label="Recently Played"
+        services="recent"
+        sorts={songSorts("Recently played")}
         columns={["album", "played", "plays"]}
         topics={["tracks", "history"]}
         scroller={scroller}
@@ -373,11 +494,53 @@ export function LikedPage({ scroller }: { scroller: Scroller }) {
         source={{ type: "liked" }}
         contextKey="liked"
         label="Liked Songs"
+        services="liked"
+        sorts={songSorts("Recently liked")}
         topics={["tracks", "liked"]}
         scroller={scroller}
         empty={
           <EmptyState icon={Heart} title="No liked songs yet">
             Select the heart next to a song to keep it here.
+          </EmptyState>
+        }
+      />
+    </>
+  );
+}
+
+/** Every music file on this PC, whether it was imported or downloaded. */
+export function InstalledPage({ scroller }: { scroller: Scroller }) {
+  const folder = useSetting("libraryPath");
+  return (
+    <>
+      <PageBanner
+        icon={<HardDrive size={26} />}
+        title="Installed"
+        text="The music files on this PC. They play without the internet."
+      />
+      <Songs
+        source={{ type: "installed" }}
+        contextKey="installed"
+        label="Installed"
+        sorts={songSorts("Recently added", "addedAt")}
+        columns={["album", "added"]}
+        scroller={scroller}
+        tools={
+          <button type="button" className="button" onClick={() => void attempt(api.openLibraryFolder())} title={folder}>
+            <FolderOpen size={16} /> Open folder
+          </button>
+        }
+        empty={
+          <EmptyState
+            icon={HardDrive}
+            title="No music files yet"
+            actions={
+              <button type="button" className="button primary" onClick={() => void pickFiles()}>
+                Choose files
+              </button>
+            }
+          >
+            MP3s and other music files you import or download are collected here.
           </EmptyState>
         }
       />

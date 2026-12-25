@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 
 import { compareVersions, fileName, length, relativeDate, time } from "./format";
 import { comboFromEvent, comboLabel } from "./shortcuts";
+import { routeOfKey } from "../state/nav";
 
 test("times and lengths", () => {
   expect(time(65.9)).toBe("1:05");
@@ -33,4 +34,12 @@ test("shortcut names", () => {
   expect(comboFromEvent(event)).toBe("Ctrl+Shift+M");
   expect(comboFromEvent({ ...event, code: "ShiftLeft" })).toBeNull();
   expect(comboLabel("Ctrl+ArrowRight")).toBe("Ctrl + →");
+  expect(comboFromEvent({ ...event, ctrlKey: false, altKey: true, code: "Digit0" })).toBe("Alt+Shift+0");
+});
+
+test("the place a song is playing from", () => {
+  expect(routeOfKey("playlist:12")).toEqual({ page: "playlist", id: 12 });
+  expect(routeOfKey("library:songs@spotify")).toEqual({ page: "library", tab: "songs" });
+  expect(routeOfKey("genre:Drum: Bass")).toEqual({ page: "genre", name: "Drum: Bass" });
+  expect(routeOfKey("search")).toBeNull();
 });

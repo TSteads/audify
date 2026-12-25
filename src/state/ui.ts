@@ -55,7 +55,7 @@ export type Dialog =
 interface UiStore {
   toasts: Toast[];
   dialog: Dialog | null;
-  menu: { x: number; y: number; items: MenuItem[] } | null;
+  menu: { x: number; y: number; items: MenuItem[]; above?: number } | null;
   queueOpen: boolean;
   fileDrop: boolean;
   importing: ImportProgress | null;
@@ -127,6 +127,12 @@ export function openMenu(event: { clientX: number; clientY: number }, items: Men
 export function openMenuBelow(element: Element, items: MenuItem[]): void {
   const box = element.getBoundingClientRect();
   openMenu({ clientX: box.left, clientY: box.bottom + 6 }, items);
+}
+
+/** Opens a menu above a button at the bottom of the window. */
+export function openMenuAbove(element: Element, items: MenuItem[]): void {
+  const box = element.getBoundingClientRect();
+  useUi.setState({ menu: { x: box.left, y: box.top, items, above: box.top - 8 } });
 }
 
 export function closeMenu(): void {

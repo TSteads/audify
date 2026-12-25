@@ -1,13 +1,15 @@
-import { Heart, Import } from "lucide-react";
-import { useMemo } from "react";
+import { Heart, Import, Sparkles } from "lucide-react";
+import { useEffect, useMemo } from "react";
 
 import type { Scroller } from "../App";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { Artwork, PlaylistArtwork } from "../components/Artwork";
 import { AlbumCard, ArtistCard, FolderCard, PlaylistCard, Shelf } from "../components/Cards";
-import { Equaliser, LikeButton, Loading, PlayButton } from "../components/controls";
+import { CoverPlay, Equaliser, LikeButton, Loading, PlayButton } from "../components/controls";
 import { playSource, songMenu } from "../components/menus";
 import { api } from "../lib/api";
-import { time } from "../lib/format";
+import { count, time } from "../lib/format";
+import { inHours, wholeMinutes } from "../lib/recap";
 import type { TrackSource } from "../lib/types";
 import { startDrag } from "../state/drag";
 import { useLibrary, useQuery, useTrack } from "../state/library";
@@ -15,9 +17,13 @@ import { navigate, type Route } from "../state/nav";
 import { player, usePlayer } from "../state/player";
 import { useSetting } from "../state/settings";
 import { openMenu, toastError } from "../state/ui";
+import { announceWrapped, ENOUGH_SONGS, openWrapped, wrappedYear } from "../state/wrapped";
+import { ImportButtons } from "./import/From";
 import { EmptyLibrary, PageError } from "./Library";
 
 export const HOME_SECTIONS = [
+  { id: "wrapped", label: "Wrapped, in December and January" },
+  { id: "import", label: "Import buttons" },
   { id: "quick", label: "Quick access" },
   { id: "recent", label: "Recently played" },
   { id: "favourites", label: "Your favourite tracks" },
@@ -65,8 +71,8 @@ export function HomePage({ scroller: _ }: { scroller: Scroller }) {
     ["tracks", "liked"],
   );
   const added = useQuery("home-added", () => api.recentAlbums(12), ["tracks"]);
-  const albums = useQuery("albums", api.albums, ["tracks"]);
-  const artists = useQuery("artists", api.artists, ["tracks"]);
+  const albums = useQuery("albums", () => api.albums(), ["tracks"]);
+  const artists = useQuery("artists", () => api.artists(), ["tracks"]);
 
   // A different selection of albums each day.
   const albumPick = useMemo(
@@ -81,7 +87,14 @@ export function HomePage({ scroller: _ }: { scroller: Scroller }) {
   const error = stats.error ?? recent.error ?? albums.error;
   if (error) return <PageError message={error} />;
   if (!stats.data) return <Loading />;
-  if (stats.data.tracks === 0) return <EmptyLibrary />;
+  if (stats.data.tracks === 0) {
+    return (
+      <div className="home">
+        <h1 className="greeting">{greeting()}</h1>
+        <EmptyLibrary />
+      </div>
+    );
+  }
 
   const show = (id: string) => !hidden.includes(id);
   const newest = [...playlists].sort((a, b) => b.updatedAt - a.updatedAt);
@@ -89,7 +102,10 @@ export function HomePage({ scroller: _ }: { scroller: Scroller }) {
 
   return (
     <div className="home">
+      {show("wrapped") && <WrappedBlock />}
       <h1 className="greeting">{greeting()}</h1>
+
+      {show("import") && <ImportButtons />}
 
       {show("quick") && (
         <div className="tiles">
@@ -195,6 +211,50 @@ export function HomePage({ scroller: _ }: { scroller: Scroller }) {
   );
 }
 
+/** The look back on the year, while it is out. */
+function WrappedBlock() {
+  const year = wrappedYear();
+  const { data: recap } = useQuery(
+    `recap:${year}`,
+    async () => (year === null ? null : await api.recap(year)),
+    ["history", "tracks"],
+  );
+  const covers = useSetting("onlineCovers");
+  const ready = !!recap && recap.songs >= ENOUGH_SONGS;
+  useEffect(() => {
+    if (ready) void announceWrapped();
+  }, [ready, covers]);
+  if (!recap) return null;
+  const song = recap.topSongs[0];
+  const missing = ENOUGH_SONGS - recap.songs;
+  return (
+    <section className="wrapped-block" data-waiting={!ready || undefined}>
+      <div>
+        <h2>Your {recap.year} Wrapped {ready ? "is here" : "is almost ready"}</h2>
+        <p>
+          {ready
+            ? `${inHours(recap.seconds)} of music. Your most played song: “${song.name}” by ${song.by}.`
+            : `Listen to ${count(missing, "more song")} to see your most played songs, artists and listening time.`}
+        </p>
+        {ready && (
+          <button type="button" className="button" onClick={() => void openWrapped(recap.year)}>
+            <Sparkles size={16} /> Open my Wrapped
+          </button>
+        )}
+      </div>
+      {ready && (
+        <div className="wrapped-minutes" aria-hidden>
+          <strong>{wholeMinutes(recap.seconds).toLocaleString()}</strong>
+          minutes
+        </div>
+      )}
+      {ready && (
+        <Artwork id={song.artwork} name={song.name} kind="song" size="large" />
+      )}
+    </section>
+  );
+}
+
 function Tile({
   route,
   source,
@@ -247,7 +307,7 @@ function useSong(id: number, ids: number[], index: number) {
       startDrag(
         event,
         () => ({ type: "tracks", ids: [id], label: track?.title ?? "Song" }),
-        ".play-button, .like-button",
+        ".play-button, .cover-play, .like-button",
       ),
   };
   return { track, current, playing, play, events };
@@ -267,7 +327,9 @@ function SongCard({ id, ids, index }: { id: number; ids: number[]; index: number
       <button type="button" className="card-title" title={track.title} onClick={play}>
         {track.title}
       </button>
-      <div className="card-subtitle">{track.artist}</div>
+      <div className="card-subtitle">
+        <ArtistLinks artists={track.artists} name={track.artist} />
+      </div>
     </div>
   );
 }
@@ -277,14 +339,17 @@ function SongLine({ id, ids, index }: { id: number; ids: number[]; index: number
   if (!track) return <div className="song-line" />;
   return (
     <div className="song-line" data-current={current || undefined} {...events}>
-      <Artwork id={track.artwork} name={track.album ?? track.title} kind="song" />
+      <span className="cover">
+        <Artwork id={track.artwork} name={track.album ?? track.title} kind="song" />
+        <CoverPlay playing={playing} title={track.title} onClick={play} />
+      </span>
       <button type="button" className="song-line-link" onClick={play} aria-label={`Play ${track.title}`}>
         <span className="track-title">{track.title}</span>
         <span className="track-artist">{track.artist}</span>
       </button>
       {current && <Equaliser playing={playing} />}
       <LikeButton id={id} liked={track.liked} size={16} />
-      <span className="track-time">{time(track.duration)}</span>
+      <span className="track-time">{track.duration > 0 && time(track.duration)}</span>
     </div>
   );
 }

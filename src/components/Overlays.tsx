@@ -27,7 +27,7 @@ export function ContextMenu() {
   }, [menu]);
   if (!menu) return null;
   return createPortal(
-    <MenuPanel key={`${menu.x},${menu.y}`} items={menu.items} x={menu.x} y={menu.y} root />,
+    <MenuPanel key={`${menu.x},${menu.y}`} items={menu.items} x={menu.x} y={menu.y} above={menu.above} root />,
     document.body,
   );
 }
@@ -36,6 +36,7 @@ function MenuPanel({
   items,
   x,
   y,
+  above,
   flipFrom,
   root,
   onBack,
@@ -43,6 +44,8 @@ function MenuPanel({
   items: MenuItem[];
   x: number;
   y: number;
+  /** The menu ends here instead of starting at `y`. */
+  above?: number;
   /** Left edge of the parent menu, used when there is no room on the right. */
   flipFrom?: number;
   root?: boolean;
@@ -58,9 +61,10 @@ function MenuPanel({
     if (x + width > window.innerWidth - 8) {
       left = flipFrom !== undefined ? flipFrom - width + 4 : window.innerWidth - width - 8;
     }
-    const top = Math.max(8, Math.min(y, window.innerHeight - height - 8));
+    const from = above === undefined ? y : above - height;
+    const top = Math.max(8, Math.min(from, window.innerHeight - height - 8));
     setPlace({ left: Math.max(8, left), top, ready: true });
-  }, [x, y, flipFrom]);
+  }, [x, y, above, flipFrom]);
   useEffect(() => {
     // Take the focus so arrow keys work, and give it back afterwards.
     const before = document.activeElement as HTMLElement | null;

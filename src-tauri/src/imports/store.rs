@@ -1,5 +1,4 @@
-//! Reading and writing imports, online songs, and the gaps in playlists that
-//! wait for them.
+//! Reading and writing imports, and the songs that services play.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,6 +9,8 @@ use super::matching::{Level, Library};
 use crate::db::now_ms;
 use crate::error::{Error, Result};
 use crate::library::fold;
+use crate::library::metadata::Metadata;
+use crate::library::store::FileRecord;
 
 /// Older finished imports are dropped from the history.
 const HISTORY: i64 = 60;
@@ -31,6 +32,10 @@ pub struct Options {
     /// Keep checking the chosen folders for new songs.
     pub watch: bool,
     pub playlist: Destination,
+    /// Add the songs to Liked Songs.
+    pub like: bool,
+    /// Import everything as soon as it has been read, without a review.
+    pub auto: bool,
     /// The user confirmed they may download these files.
     pub rights: bool,
     /// The files and folders the user picked.
@@ -46,6 +51,8 @@ impl Default for Options {
             skip_duplicates: true,
             watch: false,
             playlist: Destination::None,
+            like: false,
+            auto: false,
             rights: false,
             roots: vec![],
             first_index: None,
@@ -57,7 +64,7 @@ impl Default for Options {
 #[serde(rename_all = "camelCase")]
 pub struct Batch {
     pub id: i64,
-    /// "files", "folder", "scan", "url", "spotify" or "soundcloud".
+    /// "files", "folder", "scan", "url", "app", "rescan" or the key of a service.
     pub source: String,
     pub name: String,
     pub url: Option<String>,
@@ -291,14 +298,22 @@ pub fn set_match(conn: &Connection, id: i64, track: Option<i64>) -> Result<Item>
     get_item(conn, id)
 }
 
-/// Confirms every match the user was asked to check.
-pub fn accept_matches(conn: &Connection, batch: i64) -> Result<()> {
+/// The user says which song an imported link is, after the import.
+pub fn settle_link(conn: &mut Connection, item: &Item, track: i64) -> Result<Option<(i64, i64)>> {
+    let song = conn
+        .query_row(
+            "SELECT id FROM online_songs WHERE service = ? AND service_id = ?",
+            params![item.service, item.service_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| Error::msg("This link was removed from Audify"))?;
+    let replaced = link_song(conn, song, track)?;
     conn.execute(
-        "UPDATE import_items SET match_level = 'chosen'
-         WHERE batch_id = ? AND match_level = 'check' AND match_id IS NOT NULL",
-        [batch],
+        "UPDATE import_items SET status = 'matched', note = NULL, track_id = ? WHERE id = ?",
+        [track, item.id],
     )?;
-    Ok(())
+    Ok(replaced)
 }
 
 /// Imports cut off by closing the app can be started again.
@@ -325,14 +340,12 @@ pub struct OnlineSong {
     pub duration: Option<f64>,
     pub artwork_url: Option<String>,
     pub offered: bool,
+    /// The user's own copy.
     pub track_id: Option<i64>,
+    /// The song of the library that the service plays. Gone once there is a copy.
+    pub entry_id: Option<i64>,
     pub added_at: i64,
-    /// Its place in the playlist that was asked for, counted from 1.
-    pub place: Option<i64>,
 }
-
-const SONG: &str = "s.id, s.service, s.url, s.title, s.artist, s.album, s.duration, s.artwork_url,
-    s.offered, s.track_id, s.added_at";
 
 fn online_song(r: &Row) -> rusqlite::Result<OnlineSong> {
     Ok(OnlineSong {
@@ -346,29 +359,134 @@ fn online_song(r: &Row) -> rusqlite::Result<OnlineSong> {
         artwork_url: r.get(7)?,
         offered: r.get(8)?,
         track_id: r.get(9)?,
-        added_at: r.get(10)?,
-        place: r.get(11)?,
+        entry_id: r.get(10)?,
+        added_at: r.get(11)?,
     })
 }
 
-/// The songs a playlist is waiting for, or everything that was saved.
-pub fn online_songs(conn: &Connection, playlist: Option<i64>) -> Result<Vec<OnlineSong>> {
-    let rows = match playlist {
-        Some(playlist) => conn
-            .prepare_cached(&format!(
-                "SELECT {SONG}, g.source_index + 1 FROM playlist_gaps g
-                 JOIN online_songs s ON s.id = g.song_id
-                 WHERE g.playlist_id = ? ORDER BY g.source_index"
-            ))?
-            .query_map([playlist], online_song)?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-        None => conn
-            .prepare_cached(&format!(
-                "SELECT {SONG}, NULL FROM online_songs s ORDER BY s.added_at DESC, s.id"
-            ))?
-            .query_map([], online_song)?
-            .collect::<rusqlite::Result<Vec<_>>>()?,
-    };
+/// Every song that was saved from a service.
+pub fn online_songs(conn: &Connection) -> Result<Vec<OnlineSong>> {
+    let rows = conn
+        .prepare_cached(
+            "SELECT s.id, s.service, s.url, s.title, s.artist, s.album, s.duration, s.artwork_url,
+                    s.offered, s.track_id, t.id, s.added_at
+             FROM online_songs s LEFT JOIN tracks t ON t.online_id = s.id
+             ORDER BY s.added_at DESC, s.id",
+        )?
+        .query_map([], online_song)?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+/// The song in the library that stands for an online song, created if needed.
+/// One that came without its artist gets the details as soon as they are known.
+pub fn entry(conn: &Connection, song: i64) -> Result<i64> {
+    let known = entry_of(conn, song)?;
+    let meta = conn.query_row(
+        "SELECT title, artist, album, duration FROM online_songs WHERE id = ?",
+        [song],
+        |r| {
+            Ok(Metadata {
+                title: r.get(0)?,
+                artist: r.get(1)?,
+                album: r.get(2)?,
+                duration: r.get::<_, Option<f64>>(3)?.unwrap_or(0.0),
+                ..Default::default()
+            })
+        },
+    )?;
+    if let Some(id) = known {
+        let nameless: bool = conn
+            .prepare_cached(
+                "SELECT NOT t.edited AND a.name = ? FROM tracks t JOIN artists a ON a.id = t.artist_id
+                 WHERE t.id = ?",
+            )?
+            .query_row(params![crate::library::UNKNOWN_ARTIST, id], |r| r.get(0))?;
+        if nameless && meta.artist.as_deref().is_some_and(|a| !a.trim().is_empty()) {
+            crate::library::store::write_metadata(conn, id, &meta)?;
+            conn.execute(
+                "UPDATE tracks SET duration = ? WHERE id = ? AND duration <= 0",
+                params![meta.duration, id],
+            )?;
+        }
+        return Ok(id);
+    }
+    // There is no file. This only has to differ from every path there can be.
+    let place = format!("online:{song}");
+    let id = crate::library::store::insert(
+        conn,
+        &FileRecord {
+            path: place.clone(),
+            managed: false,
+            file_size: 0,
+            modified_at: 0,
+            fingerprint: place,
+            meta,
+            artwork_id: None,
+        },
+    )?;
+    conn.execute("UPDATE tracks SET online_id = ? WHERE id = ?", [song, id])?;
+    Ok(id)
+}
+
+/// Links used to wait beside the playlists and likes they belong to. This puts
+/// them in as songs. Only needed once, for libraries from before.
+pub fn add_entries(conn: &Connection) -> Result<()> {
+    let open: Vec<(i64, Option<i64>, i64)> = conn
+        .prepare("SELECT id, liked_at, added_at FROM online_songs WHERE track_id IS NULL")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (song, liked_at, added_at) in open {
+        let id = entry(conn, song)?;
+        conn.execute(
+            "UPDATE tracks SET liked_at = ?, added_at = ? WHERE id = ?",
+            params![liked_at, added_at, id],
+        )?;
+    }
+    conn.execute("UPDATE online_songs SET liked_at = NULL", [])?;
+    let gaps: Vec<(i64, i64, i64)> = conn
+        .prepare(
+            "SELECT g.playlist_id, g.source_index, COALESCE(s.track_id, t.id) FROM playlist_gaps g
+             JOIN online_songs s ON s.id = g.song_id LEFT JOIN tracks t ON t.online_id = s.id
+             ORDER BY g.playlist_id, g.source_index",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for list in gaps.chunk_by(|a, b| a.0 == b.0) {
+        let songs: Vec<(i64, i64)> = list.iter().map(|(_, index, track)| (*index, *track)).collect();
+        place(conn, list[0].0, &songs)?;
+    }
+    conn.execute("DELETE FROM playlist_gaps", [])?;
+    Ok(())
+}
+
+/// Likes everything that was imported so far, newest first as in the original
+/// list.
+pub fn like_imported(conn: &mut Connection, batch: &Batch) -> Result<()> {
+    let tx = conn.transaction()?;
+    for item in waiting(&tx, batch.id)? {
+        if let Some(track) = item.track_id {
+            tx.prepare_cached("UPDATE tracks SET liked_at = COALESCE(liked_at, ?) WHERE id = ?")?
+                .execute([batch.created_at - item.position, track])?;
+        }
+        // `fill_playlist` still needs them, if there is a playlist as well.
+        if batch.options.playlist == Destination::None {
+            tx.prepare_cached("UPDATE import_items SET placed = 1 WHERE id = ?")?.execute([item.id])?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Imported items that were not put into a playlist or the likes yet.
+fn waiting(conn: &Connection, batch: i64) -> Result<Vec<Item>> {
+    let rows = conn
+        .prepare_cached(&format!(
+            "{ITEM} WHERE batch_id = ? AND placed = 0 AND kind <> 'artist'
+                AND status IN ('added', 'matched', 'linked', 'duplicate') ORDER BY position"
+        ))?
+        .query_map([batch], item)?
+        .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
 
@@ -415,51 +533,68 @@ pub fn settled_match(conn: &Connection, item: &Item) -> Result<Option<i64>> {
         .optional()?)
 }
 
-pub fn remove_online_songs(conn: &mut Connection, ids: &[i64]) -> Result<()> {
+/// Removes songs that a service plays from everywhere. The user's own copies
+/// stay. Returns the entries of the library that are gone.
+pub fn remove_online_songs(conn: &mut Connection, ids: &[i64]) -> Result<Vec<i64>> {
     let tx = conn.transaction()?;
+    let mut gone = Vec::new();
     for id in ids {
+        gone.extend(entry_of(&tx, *id)?);
         tx.execute("DELETE FROM online_songs WHERE id = ?", [id])?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(gone)
 }
 
-pub fn remove_gap(conn: &Connection, playlist: i64, song: i64) -> Result<()> {
-    conn.execute("DELETE FROM playlist_gaps WHERE playlist_id = ? AND song_id = ?", [playlist, song])?;
-    Ok(())
+fn entry_of(conn: &Connection, song: i64) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT id FROM tracks WHERE online_id = ?")?
+        .query_row([song], |r| r.get(0))
+        .optional()?)
 }
 
-/// Says that an online song is this song in the library, and puts it into the
-/// playlists that were waiting for it.
-pub fn link_song(conn: &mut Connection, song: i64, track: i64) -> Result<()> {
+/// Says that an online song is this song in the library, which takes its place
+/// everywhere. Returns the entry that is gone, and the song it became.
+pub fn link_song(conn: &mut Connection, song: i64, track: i64) -> Result<Option<(i64, i64)>> {
     let tx = conn.transaction()?;
     tx.execute("UPDATE online_songs SET track_id = ? WHERE id = ?", [track, song])?;
-    let gaps: Vec<(i64, i64)> = tx
-        .prepare_cached("DELETE FROM playlist_gaps WHERE song_id = ? RETURNING playlist_id, source_index")?
-        .query_map([song], |r| Ok((r.get(0)?, r.get(1)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (playlist, index) in gaps {
-        place(&tx, playlist, &[(index, track)])?;
+    let entry = entry_of(&tx, song)?;
+    if let Some(entry) = entry {
+        tx.execute(
+            "UPDATE tracks SET liked_at = COALESCE(tracks.liked_at, e.liked_at),
+                    play_count = tracks.play_count + e.play_count,
+                    last_played_at = NULLIF(MAX(COALESCE(tracks.last_played_at, 0),
+                                                COALESCE(e.last_played_at, 0)), 0)
+             FROM (SELECT liked_at, play_count, last_played_at FROM tracks WHERE id = ?1) AS e
+             WHERE tracks.id = ?2",
+            [entry, track],
+        )?;
+        for table in ["playlist_tracks", "plays", "import_items"] {
+            tx.execute(
+                &format!("UPDATE {table} SET track_id = ?2 WHERE track_id = ?1"),
+                [entry, track],
+            )?;
+        }
+        tx.execute("DELETE FROM tracks WHERE id = ?", [entry])?;
     }
     tx.commit()?;
-    Ok(())
+    Ok(entry.map(|entry| (entry, track)))
 }
 
 /// Looks for saved online songs that have since been added to the library.
-/// Only certain matches count. Returns how many were found.
-pub fn match_saved(conn: &mut Connection) -> Result<usize> {
-    let open: Vec<_> = online_songs(conn, None)?.into_iter().filter(|s| s.track_id.is_none()).collect();
+/// Only certain matches count. Returns the entries that were replaced.
+pub fn match_saved(conn: &mut Connection) -> Result<Vec<(i64, i64)>> {
+    let open: Vec<_> = online_songs(conn)?.into_iter().filter(|s| s.track_id.is_none()).collect();
+    let mut found = Vec::new();
     if open.is_empty() {
-        return Ok(0);
+        return Ok(found);
     }
     let library = Library::load(conn)?;
-    let mut found = 0;
     for song in open {
         if let Some((track, Level::Good)) =
-            library.find(&song.title, song.artist.as_deref(), song.duration)
+            library.find_online(&song.service, &song.title, song.artist.as_deref(), song.duration)
         {
-            link_song(conn, song.id, track)?;
-            found += 1;
+            found.extend(link_song(conn, song.id, track)?);
         }
     }
     Ok(found)
@@ -497,19 +632,12 @@ fn place(conn: &Connection, playlist: i64, songs: &[(i64, i64)]) -> Result<()> {
     Ok(())
 }
 
-/// Puts everything that was imported so far into the chosen playlist, and
-/// leaves gaps for songs that are only known by a link.
+/// Puts everything that was imported so far into the chosen playlist.
 pub fn fill_playlist(conn: &mut Connection, batch_id: i64) -> Result<()> {
     let batch = batch(conn, batch_id)?;
     let mut options = batch.options.clone();
     let tx = conn.transaction()?;
-    let waiting: Vec<Item> = tx
-        .prepare_cached(&format!(
-            "{ITEM} WHERE batch_id = ? AND placed = 0 AND kind <> 'artist'
-                AND status IN ('added', 'matched', 'linked', 'duplicate') ORDER BY position"
-        ))?
-        .query_map([batch_id], item)?
-        .collect::<rusqlite::Result<_>>()?;
+    let waiting = waiting(&tx, batch_id)?;
     if waiting.is_empty() || options.playlist == Destination::None {
         return Ok(());
     }
@@ -540,7 +668,6 @@ pub fn fill_playlist(conn: &mut Connection, batch_id: i64) -> Result<()> {
         options.first_index = Some(tx.query_row(
             "SELECT 1 + MAX(
                 (SELECT COALESCE(MAX(source_index), -1) FROM playlist_tracks WHERE playlist_id = ?1),
-                (SELECT COALESCE(MAX(source_index), -1) FROM playlist_gaps WHERE playlist_id = ?1),
                 (SELECT COUNT(*) - 1 FROM playlist_tracks WHERE playlist_id = ?1))",
             [playlist],
             |r| r.get(0),
@@ -558,25 +685,9 @@ pub fn fill_playlist(conn: &mut Connection, batch_id: i64) -> Result<()> {
     let mut songs = Vec::new();
     for item in &waiting {
         let index = first + item.position;
-        match item.track_id {
-            Some(track) if !present.contains(&track) => songs.push((index, track)),
-            Some(_) => {}
-            None if item.status == "linked" => {
-                let song = save_online_song(&tx, item, None)?;
-                let known: bool = tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM playlist_gaps WHERE playlist_id = ? AND song_id = ?)",
-                    [playlist, song],
-                    |r| r.get(0),
-                )?;
-                if !known {
-                    tx.execute(
-                        "INSERT INTO playlist_gaps (playlist_id, song_id, source_index) VALUES (?, ?, ?)",
-                        [playlist, song, index],
-                    )?;
-                }
-            }
-            // The song was removed from the library in the meantime.
-            None => {}
+        // Without a track, it was removed from the library in the meantime.
+        if let Some(track) = item.track_id.filter(|t| !present.contains(t)) {
+            songs.push((index, track));
         }
         tx.prepare_cached("UPDATE import_items SET placed = 1 WHERE id = ?")?.execute([item.id])?;
     }
@@ -647,15 +758,20 @@ pub fn remove_online_artist(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// Deletes everything that came from an account. Music files and playlists
-/// stay; playlists only lose the entries that were nothing but links.
-pub fn forget_service(conn: &mut Connection, service: &str) -> Result<()> {
+/// stay; playlists only lose the songs that the service played. Returns the
+/// entries of the library that are gone.
+pub fn forget_service(conn: &mut Connection, service: &str) -> Result<Vec<i64>> {
     let tx = conn.transaction()?;
+    let gone = tx
+        .prepare("SELECT t.id FROM tracks t JOIN online_songs o ON o.id = t.online_id WHERE o.service = ?")?
+        .query_map([service], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     tx.execute("DELETE FROM online_songs WHERE service = ?", [service])?;
     tx.execute("DELETE FROM online_artists WHERE service = ?", [service])?;
     tx.execute("DELETE FROM import_batches WHERE source = ?", [service])?;
     tx.execute("DELETE FROM import_items WHERE service = ?", [service])?;
     tx.commit()?;
-    Ok(())
+    Ok(gone)
 }
 
 #[cfg(test)]
@@ -672,6 +788,35 @@ mod tests {
             params![id, title],
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_later_import_names_the_artist() {
+        let db = Db::in_memory();
+        let conn = db.lock();
+        let mut item = Item {
+            title: "Glass".into(),
+            service: Some("spotify".into()),
+            service_id: Some("1".into()),
+            ..Default::default()
+        };
+        let artist = |id: i64| -> (String, f64) {
+            conn.query_row(
+                "SELECT a.name, t.duration FROM tracks t JOIN artists a ON a.id = t.artist_id WHERE t.id = ?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+        };
+        let id = entry(&conn, save_online_song(&conn, &item, None).unwrap()).unwrap();
+        assert_eq!(artist(id), ("Unknown artist".into(), 0.0));
+        (item.artist, item.duration) = (Some("Low Tide".into()), Some(200.0));
+        assert_eq!(entry(&conn, save_online_song(&conn, &item, None).unwrap()).unwrap(), id);
+        assert_eq!(artist(id), ("Low Tide".into(), 200.0));
+        // A name that is there stays.
+        item.artist = Some("Someone else".into());
+        entry(&conn, save_online_song(&conn, &item, None).unwrap()).unwrap();
+        assert_eq!(artist(id).0, "Low Tide");
     }
 
     fn titles(conn: &Connection, playlist: i64) -> Vec<String> {
@@ -714,6 +859,10 @@ mod tests {
                 track_id: *track,
                 ..Default::default()
             };
+            let song = save_online_song(conn, &item, *track).unwrap();
+            if track.is_none() {
+                item.track_id = Some(entry(conn, song).unwrap());
+            }
             add_item(conn, &mut item).unwrap();
         }
         fill_playlist(conn, id).unwrap();
@@ -721,23 +870,35 @@ mod tests {
     }
 
     #[test]
-    fn gaps_are_filled_at_the_original_place() {
+    fn files_take_the_place_of_online_songs() {
         let db = Db::in_memory();
         let mut conn = db.lock();
         add_track(&conn, 1, "One");
         add_track(&conn, 3, "Three");
         let songs = [("One", Some(1)), ("Two", None), ("Three", Some(3)), ("Four", None)];
         let playlist = import(&mut conn, Destination::New { name: "Mix".into() }, &songs);
-        assert_eq!(titles(&conn, playlist), ["One", "Three"]);
-        let open = online_songs(&conn, Some(playlist)).unwrap();
-        assert_eq!(open.iter().map(|s| s.place).collect::<Vec<_>>(), [Some(2), Some(4)]);
-
-        assert_eq!(match_saved(&mut conn).unwrap(), 0);
-        add_track(&conn, 2, "Two");
-        add_track(&conn, 4, "Four");
-        assert_eq!(match_saved(&mut conn).unwrap(), 2);
         assert_eq!(titles(&conn, playlist), ["One", "Two", "Three", "Four"]);
-        assert!(online_songs(&conn, Some(playlist)).unwrap().is_empty());
+        let count = |conn: &Connection| -> i64 {
+            conn.query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(count(&conn), 4);
+        let two = online_songs(&conn).unwrap().iter().find(|s| s.title == "Two").unwrap().entry_id.unwrap();
+        crate::library::edit::set_liked(&mut conn, &[two], true).unwrap();
+
+        // An online song must not count as the user's own copy of itself.
+        assert!(match_saved(&mut conn).unwrap().is_empty());
+        add_track(&conn, 102, "Two");
+        add_track(&conn, 104, "Four");
+        let mut replaced = match_saved(&mut conn).unwrap();
+        replaced.sort_by_key(|(_, new)| *new);
+        assert_eq!(replaced[0], (two, 102));
+        assert_eq!(replaced[1].1, 104);
+        assert_eq!(titles(&conn, playlist), ["One", "Two", "Three", "Four"]);
+        assert_eq!(count(&conn), 4);
+        assert!(online_songs(&conn).unwrap().iter().all(|s| s.entry_id.is_none() && s.track_id.is_some()));
+        let liked: i64 =
+            conn.query_row("SELECT id FROM tracks WHERE liked_at IS NOT NULL", [], |r| r.get(0)).unwrap();
+        assert_eq!(liked, 102);
     }
 
     #[test]
@@ -752,12 +913,64 @@ mod tests {
         let songs = [("One", Some(1)), ("Gap", None), ("Two", Some(2)), ("Two", Some(2))];
         import(&mut conn, Destination::Existing { id: playlist }, &songs);
         // "One" was there; the double "Two" is part of the original list.
-        assert_eq!(titles(&conn, playlist), ["Three", "One", "Two", "Two"]);
-        add_track(&conn, 9, "Gap");
-        assert_eq!(match_saved(&mut conn).unwrap(), 1);
+        assert_eq!(titles(&conn, playlist), ["Three", "One", "Gap", "Two", "Two"]);
+        add_track(&conn, 109, "Gap");
+        assert_eq!(match_saved(&mut conn).unwrap().len(), 1);
         assert_eq!(titles(&conn, playlist), ["Three", "One", "Gap", "Two", "Two"]);
 
-        forget_service(&mut conn, "spotify").unwrap();
+        // Likes keep the order of the original list, and move on to the file.
+        let id = create_batch(
+            &conn,
+            &NewBatch {
+                source: "spotify",
+                name: "Likes",
+                url: None,
+                artwork_url: None,
+                origin: None,
+                state: "done",
+                options: Options { like: true, ..Default::default() },
+            },
+        )
+        .unwrap();
+        for (i, (title, track)) in [("Later", None), ("One", Some(1)), ("Two", Some(2))].iter().enumerate() {
+            let mut item = Item {
+                batch_id: id,
+                position: i as i64,
+                kind: "link".into(),
+                status: if track.is_some() { "matched" } else { "linked" }.into(),
+                title: title.to_string(),
+                artist: Some("Low Tide".into()),
+                duration: Some(200.0),
+                service: Some("spotify".into()),
+                service_id: Some(title.to_string()),
+                track_id: *track,
+                ..Default::default()
+            };
+            let song = save_online_song(&conn, &item, *track).unwrap();
+            if track.is_none() {
+                item.track_id = Some(entry(&conn, song).unwrap());
+            }
+            add_item(&conn, &mut item).unwrap();
+        }
+        let likes = batch(&conn, id).unwrap();
+        like_imported(&mut conn, &likes).unwrap();
+        let liked = |conn: &Connection| -> Vec<String> {
+            conn.prepare("SELECT title FROM tracks WHERE liked_at IS NOT NULL ORDER BY liked_at DESC")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        };
+        assert_eq!(liked(&conn), ["Later", "One", "Two"]);
+        add_track(&conn, 200, "Later");
+        assert_eq!(match_saved(&mut conn).unwrap().len(), 1);
+        assert_eq!(liked(&conn), ["Later", "One", "Two"]);
+
+        let songs = [("One", Some(1)), ("Only there", None)];
+        import(&mut conn, Destination::Existing { id: playlist }, &songs);
+        assert_eq!(titles(&conn, playlist).len(), 6);
+        assert_eq!(forget_service(&mut conn, "spotify").unwrap().len(), 1);
         assert!(batches(&conn).unwrap().is_empty());
         assert_eq!(titles(&conn, playlist).len(), 5);
     }

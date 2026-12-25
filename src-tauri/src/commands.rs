@@ -12,40 +12,49 @@ use tauri::ipc::Invoke;
 use tauri::{AppHandle, Emitter, Manager, State, Wry};
 use tauri_plugin_opener::OpenerExt;
 
+use crate::audio::equaliser::BANDS;
 use crate::audio::waveform;
 use crate::error::{Error, Result};
+use crate::imports::lists::{self, SongList};
 use crate::imports::places::{self, Place};
+use crate::imports::players::{self, Player, PlayerList};
 use crate::imports::store::{self as import_store, Batch, Item, OnlineArtist, OnlineSong, Options};
-use crate::integrations::{shortcuts, tray, windows};
+use crate::integrations::apps::{self, Copied};
+use crate::integrations::{discord, shortcuts, tray, windows};
 use crate::library::edit::{self, TrackEdit};
 use crate::library::import::{self, Job, MusicFolder, Progress};
 use crate::library::queries::{self, LibraryStats, SearchResults};
-use crate::library::{Album, Artist, Genre, Sort, Track, TrackIds, TrackSource};
+use crate::library::recap::{self as recaps, Recap};
+use crate::library::store as library_store;
+use crate::library::{credits, Album, Artist, Genre, Sort, Track, TrackIds, TrackSource};
 use crate::online::accounts::AccountView;
-use crate::online::{RemoteList, Service};
+use crate::online::{links, RemoteList, Service};
 use crate::player::queue::Repeat;
-use crate::player::{PlayerState, QueueView};
+use crate::player::{PlayerState, QueueView, Report};
 use crate::playlists::{self, ItemKind, Organisation};
+use crate::profiles::{self, Profile};
 use crate::settings::Settings;
-use crate::{library_changed, App, LibraryChange};
+use crate::{data_dir, library_changed, App, LibraryChange, ERASE_MARK};
 
 type AppState<'a> = State<'a, App>;
 
 pub fn handler() -> impl Fn(Invoke<Wry>) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
-        app_ready, app_info, reveal_in_explorer, open_mini, close_mini, toggle_mini, allow_preview,
-        get_settings, update_settings, reset_settings,
-        library_stats, track_ids, get_tracks, get_albums, recent_albums, get_album, artist_albums,
-        get_artists, get_artist, get_genres, search, get_waveform,
+        app_ready, app_info, reveal_in_explorer, open_library_folder, open_mini, close_mini, toggle_mini, allow_preview,
+        get_settings, update_settings, reset_settings, preview_equaliser, discord_status, data_folder, delete_data,
+        profiles_saved, profile_save, profile_export, profile_read, profile_use, profile_delete,
+        library_stats, recap, recap_years, track_ids, get_tracks, get_albums, recent_albums, get_album, artist_albums,
+        get_artists, get_artist, split_artist, get_genres, search, get_waveform,
         import_paths, rescan, cancel_import, import_progress, music_folders, add_music_folder,
         remove_music_folder,
         import_batches, import_items, import_read_files, import_read_links, import_read_list,
         import_start, import_retry, import_cancel, import_remove, import_set_match,
-        import_accept_matches, scan_places,
+        import_accept_matches, scan_places, media_apps, copied_links, copied_list, spotify_export,
+        import_songs, player_places, player_lists, import_player_lists,
         accounts, account_configure, account_connect, account_cancel, account_disconnect,
         account_lists,
-        online_songs, online_artists, link_online_song, remove_online_songs, remove_gap,
-        remove_online_artist,
+        online_songs, online_artists, link_online_song, remove_online_songs, remove_online_artist,
+        online_list, online_report,
         edit_tracks, set_album_artwork, set_liked, remove_tracks, locate_track,
         organisation, create_playlist, update_playlist, set_playlist_artwork, delete_playlist,
         add_to_playlist, already_in_playlist, remove_from_playlist, move_in_playlist,
@@ -68,8 +77,8 @@ fn app_ready(app: AppHandle) {
 #[serde(rename_all = "camelCase")]
 struct AppInfo {
     version: String,
-    /// "owner/name" on GitHub, known in builds made by GitHub Actions.
-    repository: Option<&'static str>,
+    /// "owner/name" on GitHub. A fork that builds with GitHub Actions gets its own.
+    repository: &'static str,
     artwork_dir: String,
 }
 
@@ -77,7 +86,9 @@ struct AppInfo {
 fn app_info(app: AppHandle, state: AppState) -> AppInfo {
     AppInfo {
         version: app.package_info().version.to_string(),
-        repository: option_env!("GITHUB_REPOSITORY").filter(|r| !r.is_empty()),
+        repository: option_env!("GITHUB_REPOSITORY")
+            .filter(|r| !r.is_empty())
+            .unwrap_or("TSteads/audify"),
         artwork_dir: state.artwork.dir().to_string_lossy().into_owned(),
     }
 }
@@ -88,6 +99,15 @@ fn reveal_in_explorer(app: AppHandle, path: PathBuf) -> Result<()> {
         return Err(Error::msg("That file or folder no longer exists"));
     }
     app.opener().reveal_item_in_dir(path).map_err(|e| Error::msg(e.to_string()))
+}
+
+/// Where Audify keeps imported and downloaded files.
+#[tauri::command(async)]
+fn open_library_folder(app: AppHandle, state: AppState) -> Result<()> {
+    let folder = state.settings.get().library_path;
+    // Nothing may have been copied there yet.
+    std::fs::create_dir_all(&folder)?;
+    app.opener().open_path(folder, None::<&str>).map_err(|e| Error::msg(e.to_string()))
 }
 
 #[tauri::command(async)]
@@ -119,6 +139,124 @@ fn allow_preview(app: AppHandle, path: PathBuf) -> Result<()> {
     Ok(())
 }
 
+// ---- Privacy --------------------------------------------------------------
+
+/// Where the library, covers and settings are.
+#[tauri::command(async)]
+fn data_folder(app: AppHandle) -> Result<PathBuf> {
+    Ok(data_dir(&app)?.0)
+}
+
+/// Deletes everything Audify stores, and starts again from the beginning. Music
+/// files stay; only copies Audify made can go to the Recycle Bin along with it.
+#[tauri::command(async)]
+fn delete_data(app: AppHandle, state: AppState, copies: bool) -> Result<()> {
+    state.imports.cancel_all();
+    state.jobs.cancel();
+    state.player.pause();
+    if copies {
+        let ids: Vec<i64> = {
+            let conn = state.db.lock();
+            let mut stmt = conn.prepare("SELECT id FROM tracks WHERE managed = 1")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        };
+        let problems = edit::remove_tracks(&state.db, &state.artwork, &ids, true)?;
+        if let Some(first) = problems.first() {
+            library_changed(&app, LibraryChange::TRACKS);
+            return Err(Error::msg(format!(
+                "{} could not be moved to the Recycle Bin, so your other data was kept. {first}",
+                if problems.len() == 1 { "A copy".into() } else { format!("{} copies", problems.len()) }
+            )));
+        }
+    }
+    for account in state.accounts.views()?.iter().filter(|a| a.connected) {
+        // Without internet the service is not told, but the keys are deleted anyway.
+        let _ = state.accounts.disconnect(account.service);
+    }
+    let mut settings = state.settings.get();
+    if settings.autostart {
+        settings.autostart = false;
+        windows::sync_autostart(&app, &settings);
+    }
+    std::fs::write(data_dir(&app)?.0.join(ERASE_MARK), "")?;
+    for window in app.webview_windows().values() {
+        if let Err(error) = window.clear_all_browsing_data() {
+            log::warn!("the display cache could not be cleared: {error}");
+        }
+    }
+    app.restart()
+}
+
+// ---- Profiles -------------------------------------------------------------
+
+#[tauri::command(async)]
+fn profiles_saved(app: AppHandle) -> Result<Vec<Profile>> {
+    Ok(profiles::list(&data_dir(&app)?.0))
+}
+
+#[tauri::command(async)]
+fn profile_save(app: AppHandle, state: AppState, name: String) -> Result<Profile> {
+    state.player.save();
+    profiles::save_here(&data_dir(&app)?.0, &state.artwork, &name, false)
+}
+
+#[tauri::command(async)]
+fn profile_export(app: AppHandle, state: AppState, path: PathBuf) -> Result<Profile> {
+    state.player.save();
+    let path = if path.extension().is_some_and(|e| e == profiles::EXTENSION) {
+        path
+    } else {
+        PathBuf::from(format!("{}.{}", path.display(), profiles::EXTENSION))
+    };
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    profiles::save(&data_dir(&app)?.0, &state.artwork, &path, &name, false)
+}
+
+#[tauri::command(async)]
+fn profile_read(path: PathBuf) -> Result<Profile> {
+    profiles::read(&path)
+}
+
+/// Saves how things are now, then switches to a profile. Audify restarts for
+/// that, unless only the settings are wanted.
+#[tauri::command(async)]
+fn profile_use(
+    app: AppHandle,
+    state: AppState,
+    path: PathBuf,
+    only_settings: bool,
+) -> Result<Settings> {
+    let data = data_dir(&app)?.0;
+    let name = profiles::read(&path)?.name;
+    let current = state.settings.get();
+    if !only_settings {
+        state.imports.cancel_all();
+        state.jobs.cancel();
+        state.player.pause();
+    }
+    state.player.save();
+    // The profile is read first, as saving can push out an old automatic one.
+    let settings = profiles::settings_of(&path, &current)?;
+    if !only_settings {
+        profiles::stage(&data, &state.artwork, &path, &current)?;
+    }
+    let before = profiles::save_here(&data, &state.artwork, &format!("Before “{name}”"), true);
+    if let Err(error) = before {
+        profiles::unstage(&data);
+        return Err(error);
+    }
+    if only_settings {
+        return apply_all(app, state, settings);
+    }
+    app.restart()
+}
+
+#[tauri::command(async)]
+fn profile_delete(app: AppHandle, path: PathBuf) -> Result<()> {
+    profiles::delete(&data_dir(&app)?.0, &path)
+}
+
 // ---- Settings -------------------------------------------------------------
 
 #[tauri::command(async)]
@@ -130,6 +268,7 @@ fn get_settings(state: AppState) -> Settings {
 fn update_settings(app: AppHandle, state: AppState, patch: Map<String, Value>) -> Result<Settings> {
     let (previous, updated) = state.settings.update(patch)?;
     state.player.apply_settings(&updated);
+    state.discord.apply(&updated);
     tray::sync(&app, &updated);
     if previous.shortcuts != updated.shortcuts {
         shortcuts::register(&app, &updated);
@@ -141,12 +280,29 @@ fn update_settings(app: AppHandle, state: AppState, patch: Map<String, Value>) -
     Ok(updated)
 }
 
+/// Lets the user hear the equaliser while a slider moves, without saving it.
+#[tauri::command(async)]
+fn preview_equaliser(state: AppState, bands: [f64; BANDS]) {
+    state.player.set_equaliser(&bands);
+}
+
+/// Whether the song shows in the user's Discord profile.
+#[tauri::command(async)]
+fn discord_status(state: AppState) -> discord::View {
+    state.discord.view()
+}
+
 /// Restores the defaults, keeping the library location.
 #[tauri::command(async)]
 fn reset_settings(app: AppHandle, state: AppState) -> Result<Settings> {
+    let current = state.settings.get();
     let defaults =
-        Settings { library_path: state.settings.get().library_path, ..Settings::default() };
-    let patch = match serde_json::to_value(defaults)? {
+        Settings { library_path: current.library_path, wrapped_seen: current.wrapped_seen, ..Settings::default() };
+    apply_all(app, state, defaults)
+}
+
+fn apply_all(app: AppHandle, state: AppState, settings: Settings) -> Result<Settings> {
+    let patch = match serde_json::to_value(settings)? {
         Value::Object(map) => map,
         _ => Map::new(),
     };
@@ -160,14 +316,32 @@ fn library_stats(state: AppState) -> Result<LibraryStats> {
     queries::stats(&state.db.lock())
 }
 
+/// The look back on a year. Works for any year, also while it still goes on.
+#[tauri::command(async)]
+fn recap(state: AppState, year: i32) -> Result<Recap> {
+    recaps::recap(&state.db.lock(), year)
+}
+
+#[tauri::command(async)]
+fn recap_years(state: AppState) -> Result<Vec<i32>> {
+    recaps::years(&state.db.lock())
+}
+
 #[tauri::command(async)]
 fn track_ids(
     state: AppState,
     source: TrackSource,
     sort: Option<Sort>,
     filter: Option<String>,
+    service: Option<String>,
 ) -> Result<TrackIds> {
-    queries::track_ids(&state.db.lock(), &source, sort.as_ref(), filter.as_deref())
+    queries::track_ids(
+        &state.db.lock(),
+        &source,
+        sort.as_ref(),
+        filter.as_deref(),
+        service.as_deref(),
+    )
 }
 
 #[tauri::command(async)]
@@ -176,8 +350,8 @@ fn get_tracks(state: AppState, ids: Vec<i64>) -> Result<Vec<Track>> {
 }
 
 #[tauri::command(async)]
-fn get_albums(state: AppState) -> Result<Vec<Album>> {
-    queries::albums(&state.db.lock())
+fn get_albums(state: AppState, service: Option<String>) -> Result<Vec<Album>> {
+    queries::albums(&state.db.lock(), service.as_deref())
 }
 
 #[tauri::command(async)]
@@ -196,8 +370,8 @@ fn artist_albums(state: AppState, id: i64) -> Result<Vec<Album>> {
 }
 
 #[tauri::command(async)]
-fn get_artists(state: AppState) -> Result<Vec<Artist>> {
-    queries::artists(&state.db.lock())
+fn get_artists(state: AppState, service: Option<String>) -> Result<Vec<Artist>> {
+    queries::artists(&state.db.lock(), service.as_deref())
 }
 
 #[tauri::command(async)]
@@ -205,9 +379,17 @@ fn get_artist(state: AppState, id: i64) -> Result<Option<Artist>> {
     queries::artist(&state.db.lock(), id)
 }
 
+/// Says whether a name stands for several artists. Returns whose page to show.
 #[tauri::command(async)]
-fn get_genres(state: AppState) -> Result<Vec<Genre>> {
-    queries::genres(&state.db.lock())
+fn split_artist(app: AppHandle, state: AppState, id: i64, split: bool) -> Result<Option<i64>> {
+    let shown = credits::set_split(&state.db.lock(), id, split)?;
+    library_changed(&app, LibraryChange::TRACKS);
+    Ok(shown)
+}
+
+#[tauri::command(async)]
+fn get_genres(state: AppState, service: Option<String>) -> Result<Vec<Genre>> {
+    queries::genres(&state.db.lock(), service.as_deref())
 }
 
 #[tauri::command(async)]
@@ -345,6 +527,79 @@ fn import_read_links(state: AppState, text: String) -> Result<i64> {
     state.imports.read_links(&text)
 }
 
+/// The music apps on this PC that can be opened from the import page.
+#[tauri::command(async)]
+fn media_apps() -> Vec<&'static str> {
+    ["spotify", "soundcloud"].into_iter().filter(|scheme| apps::opens(scheme)).collect()
+}
+
+#[tauri::command(async)]
+fn copied_links(service: Option<String>) -> Vec<String> {
+    apps::copied_links(service.as_deref())
+}
+
+/// The playlist or likes that were just copied from a service.
+#[tauri::command(async)]
+fn copied_list(service: Service) -> Copied {
+    apps::copied_list(service.key())
+}
+
+/// Reads the copy of their data that Spotify sent the user.
+#[tauri::command(async)]
+fn spotify_export(paths: Vec<PathBuf>) -> Result<Vec<SongList>> {
+    lists::from_spotify_export(&paths)
+}
+
+#[tauri::command(async)]
+fn import_songs(state: AppState, list: SongList) -> Result<i64> {
+    state.imports.read_songs(list)
+}
+
+/// Where the Music folder and the iTunes library are, if they exist.
+#[tauri::command(async)]
+fn player_places(app: AppHandle) -> (Option<String>, Option<String>) {
+    let music = app.path().audio_dir().ok().filter(|p| p.is_dir());
+    let itunes = music.as_deref().and_then(players::itunes_library);
+    let show = |path: Option<PathBuf>| path.map(|p| p.to_string_lossy().into_owned());
+    (show(music), show(itunes))
+}
+
+fn scan_player(
+    app: &AppHandle,
+    state: &App,
+    player: Player,
+    place: Option<&Path>,
+) -> Result<Vec<PlayerList>> {
+    let own = PathBuf::from(state.settings.get().library_path);
+    players::scan(player, place, app.path().audio_dir().ok().as_deref(), &own)
+}
+
+#[tauri::command(async)]
+fn player_lists(
+    app: AppHandle,
+    state: AppState,
+    player: Player,
+    place: Option<PathBuf>,
+) -> Result<Vec<PlayerList>> {
+    scan_player(&app, &state, player, place.as_deref())
+}
+
+/// Imports the lists with these ids. The player is read again, as the files
+/// themselves were never sent to the interface.
+#[tauri::command(async)]
+fn import_player_lists(
+    app: AppHandle,
+    state: AppState,
+    player: Player,
+    place: Option<PathBuf>,
+    ids: Vec<String>,
+    copy: bool,
+) -> Result<Vec<i64>> {
+    let mut found = scan_player(&app, &state, player, place.as_deref())?;
+    found.retain(|list| ids.contains(&list.id) && list.count > 0);
+    state.imports.read_player(player, found, copy)
+}
+
 #[tauri::command(async)]
 fn import_read_list(state: AppState, service: Service, list: ListChoice) -> Result<i64> {
     state.imports.read_list(service, list.into())
@@ -364,7 +619,7 @@ struct ListChoice {
 impl From<ListChoice> for RemoteList {
     fn from(list: ListChoice) -> Self {
         // Only what can be part of an address, as it is put into one.
-        let clean = |s: String| s.chars().filter(|c| c.is_ascii_alphanumeric() || *c == ':').collect();
+        let clean = |s: String| s.chars().filter(|c| c.is_ascii_alphanumeric() || ":-_".contains(*c)).collect();
         Self {
             kind: clean(list.kind),
             id: clean(list.id),
@@ -399,14 +654,12 @@ fn import_remove(state: AppState, batch: i64) -> Result<()> {
 
 #[tauri::command(async)]
 fn import_set_match(state: AppState, item: i64, track: Option<i64>) -> Result<Item> {
-    import_store::set_match(&state.db.lock(), item, track)
+    state.imports.set_match(item, track)
 }
 
 #[tauri::command(async)]
 fn import_accept_matches(state: AppState, batch: i64) -> Result<Vec<Item>> {
-    let conn = state.db.lock();
-    import_store::accept_matches(&conn, batch)?;
-    import_store::items(&conn, batch)
+    state.imports.accept_matches(batch)
 }
 
 #[tauri::command(async)]
@@ -469,9 +722,9 @@ fn account_cancel(state: AppState) {
 #[tauri::command(async)]
 fn account_disconnect(app: AppHandle, state: AppState, service: Service) -> Result<bool> {
     let revoked = state.accounts.disconnect(service)?;
-    import_store::forget_service(&mut state.db.lock(), service.key())?;
+    let gone = import_store::forget_service(&mut state.db.lock(), service.key())?;
     accounts_changed(&app);
-    state.imports.playlists_changed();
+    forget_entries(&app, &state, &gone)?;
     Ok(revoked)
 }
 
@@ -486,8 +739,20 @@ fn account_lists(app: AppHandle, state: AppState, service: Service) -> Result<Ve
 }
 
 #[tauri::command(async)]
-fn online_songs(state: AppState, playlist: Option<i64>) -> Result<Vec<OnlineSong>> {
-    import_store::online_songs(&state.db.lock(), playlist)
+fn online_songs(state: AppState) -> Result<Vec<OnlineSong>> {
+    import_store::online_songs(&state.db.lock())
+}
+
+/// The playlist or likes behind a link, if the service's own player can show
+/// them without an account.
+#[tauri::command(async)]
+fn online_list(state: AppState, link: String) -> Result<Option<links::OpenList>> {
+    links::open_list(&state.accounts, &link)
+}
+
+#[tauri::command(async)]
+fn online_report(state: AppState, token: u64, turn: u32, report: Report) {
+    state.player.report(token, turn, report);
 }
 
 #[tauri::command(async)]
@@ -497,23 +762,22 @@ fn online_artists(state: AppState) -> Result<Vec<OnlineArtist>> {
 
 #[tauri::command(async)]
 fn link_online_song(state: AppState, song: i64, track: i64) -> Result<()> {
-    import_store::link_song(&mut state.db.lock(), song, track)?;
-    state.imports.playlists_changed();
+    state.imports.link(song, track)
+}
+
+/// Cleans up after songs that a service played were deleted.
+fn forget_entries(app: &AppHandle, state: &App, gone: &[i64]) -> Result<()> {
+    state.player.forget_tracks(gone);
+    let unused = library_store::prune(&state.db.lock())?;
+    state.artwork.delete(&unused);
+    library_changed(app, LibraryChange::TRACKS);
     Ok(())
 }
 
 #[tauri::command(async)]
-fn remove_online_songs(state: AppState, ids: Vec<i64>) -> Result<()> {
-    import_store::remove_online_songs(&mut state.db.lock(), &ids)?;
-    state.imports.playlists_changed();
-    Ok(())
-}
-
-#[tauri::command(async)]
-fn remove_gap(state: AppState, playlist: i64, song: i64) -> Result<()> {
-    import_store::remove_gap(&state.db.lock(), playlist, song)?;
-    state.imports.playlists_changed();
-    Ok(())
+fn remove_online_songs(app: AppHandle, state: AppState, ids: Vec<i64>) -> Result<()> {
+    let gone = import_store::remove_online_songs(&mut state.db.lock(), &ids)?;
+    forget_entries(&app, &state, &gone)
 }
 
 #[tauri::command(async)]

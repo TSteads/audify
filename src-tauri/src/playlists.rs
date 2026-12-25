@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::db::now_ms;
 use crate::error::{Error, Result};
 use crate::library::queries;
+use crate::online::Service;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +24,8 @@ pub struct Playlist {
     pub duration: f64,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The music service it was imported from.
+    pub service: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -48,13 +51,19 @@ pub enum ItemKind {
     Folder,
 }
 
+/// Origins look like "spotify:playlist:37i9dQ".
+fn service_of(origin: &str) -> Option<String> {
+    let key = origin.split(':').next()?;
+    Service::ALL.iter().any(|s| s.key() == key).then(|| key.to_string())
+}
+
 pub fn organisation(conn: &Connection) -> Result<Organisation> {
     let mut stmt = conn.prepare_cached(
         "SELECT p.id, p.name, p.description, p.artwork_id, p.folder_id, p.position,
                 (SELECT COUNT(*) FROM playlist_tracks WHERE playlist_id = p.id),
                 (SELECT COALESCE(SUM(t.duration), 0.0) FROM playlist_tracks pt
                    JOIN tracks t ON t.id = pt.track_id WHERE pt.playlist_id = p.id),
-                p.created_at, p.updated_at, aw.color
+                p.created_at, p.updated_at, aw.color, p.origin
          FROM playlists p LEFT JOIN artworks aw ON aw.id = p.artwork_id
          ORDER BY p.position, p.id",
     )?;
@@ -72,6 +81,7 @@ pub fn organisation(conn: &Connection) -> Result<Organisation> {
             created_at: r.get(8)?,
             updated_at: r.get(9)?,
             color: r.get(10)?,
+            service: r.get::<_, Option<String>>(11)?.and_then(|origin| service_of(&origin)),
         })
     })?;
     let mut playlists = rows.collect::<rusqlite::Result<Vec<_>>>()?;

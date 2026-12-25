@@ -1,18 +1,20 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { CircleAlert, Clock3, Ellipsis, GripVertical, Pause, Play } from "lucide-react";
+import { CircleAlert, Clock3, Ellipsis, GripVertical } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../lib/api";
 import { relativeDate, time } from "../lib/format";
 import type { PlayContext, Sort, SortKey } from "../lib/types";
 import { type DropPlace, startDrag, useDropTarget } from "../state/drag";
+import { SERVICES } from "../state/imports";
 import { trackCache, useTrack } from "../state/library";
 import { navigate } from "../state/nav";
 import { player, usePlayer } from "../state/player";
 import { useSetting } from "../state/settings";
 import { attempt, openMenu, toastError, useUi } from "../state/ui";
+import { ArtistLinks } from "./ArtistLinks";
 import { Artwork } from "./Artwork";
-import { Equaliser, LikeButton } from "./controls";
+import { CoverPlay, Equaliser, LikeButton } from "./controls";
 import { songMenu } from "./menus";
 
 export type Column = "album" | "added" | "played" | "plays";
@@ -214,21 +216,21 @@ export function TrackList(props: Props) {
       aria-multiselectable
     >
       <div className="track-row track-head" role="row">
-        <span className="track-index">#</span>
-        <span className="head-title">
+        <span className="track-index" role="columnheader">#</span>
+        <span className="head-title" role="columnheader">
           {heading("Title", "title")}
           {!numbered && heading("Artist", "artist")}
         </span>
         {columns.map((column) => (
-          <span key={column} className={`cell cell-${column}`}>
+          <span key={column} className={`cell cell-${column}`} role="columnheader">
             {heading(HEADINGS[column].label, HEADINGS[column].key)}
           </span>
         ))}
-        <span className="track-end">
+        <span className="track-end" role="columnheader">
           <Clock3 size={15} aria-label="Duration" />
         </span>
       </div>
-      <div ref={list} style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
+      <div ref={list} role="rowgroup" style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
         {virtualizer.getVirtualItems().map((item) => (
           <Row
             key={keys[item.index]}
@@ -294,6 +296,7 @@ const Row = memo(function Row(props: RowProps) {
   const style = { height, transform: `translateY(${top}px)` };
   if (!track) return <div className="track-row track-pending" style={style} />;
 
+  const play = () => (current ? player.toggle() : handlers.play(index));
   const link = (go: () => void) => (event: React.MouseEvent) => {
     event.stopPropagation();
     go();
@@ -316,7 +319,7 @@ const Row = memo(function Row(props: RowProps) {
       onPointerDown={(event) => handlers.drag(index, event)}
       {...drop}
     >
-      <span className="track-index">
+      <span className="track-index" role="gridcell">
         <span className="track-number">
           {current ? (
             <Equaliser playing={playing} />
@@ -326,26 +329,17 @@ const Row = memo(function Row(props: RowProps) {
             index + 1
           )}
         </span>
-        <button
-          type="button"
-          className="row-play"
-          aria-label={playing ? "Pause" : `Play ${track.title}`}
-          onClick={(event) => {
-            event.stopPropagation();
-            if (current) player.toggle();
-            else handlers.play(index);
-          }}
-        >
-          {playing ? (
-            <Pause size={16} fill="currentColor" />
-          ) : (
-            <Play size={16} fill="currentColor" />
-          )}
-        </button>
+        {/* Albums show one cover for all, so the button sits on the number. */}
+        {numbered && <CoverPlay playing={playing} title={track.title} onClick={play} />}
       </span>
 
-      <span className="track-main">
-        {!numbered && <Artwork id={track.artwork} name={track.album ?? track.title} kind="song" />}
+      <span className="track-main" role="gridcell">
+        {!numbered && (
+          <span className="cover">
+            <Artwork id={track.artwork} name={track.album ?? track.title} kind="song" />
+            <CoverPlay playing={playing} title={track.title} onClick={play} />
+          </span>
+        )}
         <span className="track-text">
           <span className="track-title">
             {track.title}
@@ -354,19 +348,18 @@ const Row = memo(function Row(props: RowProps) {
                 <CircleAlert size={13} /> Missing
               </span>
             )}
+            {track.service && (
+              <span className="service-badge" title={`Plays from ${SERVICES[track.service]}`}>
+                {SERVICES[track.service]}
+              </span>
+            )}
           </span>
-          <button
-            type="button"
-            className="text-link track-artist"
-            onClick={link(() => navigate({ page: "artist", id: track.artistId }))}
-          >
-            {track.artist}
-          </button>
+          <ArtistLinks artists={track.artists} name={track.artist} className="track-artist" />
         </span>
       </span>
 
       {columns.map((column) => (
-        <span key={column} className={`cell cell-${column}`}>
+        <span key={column} className={`cell cell-${column}`} role="gridcell">
           {column === "album" &&
             (track.albumId !== null ? (
               <button
@@ -385,9 +378,9 @@ const Row = memo(function Row(props: RowProps) {
         </span>
       ))}
 
-      <span className="track-end">
+      <span className="track-end" role="gridcell">
         <LikeButton id={track.id} liked={track.liked} size={16} />
-        <span className="track-time">{time(track.duration)}</span>
+        <span className="track-time">{track.duration > 0 && time(track.duration)}</span>
         <button
           type="button"
           className="icon-button row-more"

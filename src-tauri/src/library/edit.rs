@@ -140,7 +140,7 @@ pub fn edit_tracks(
             WriteTags::Managed => track.managed,
             WriteTags::All => true,
         };
-        if !write {
+        if !write || track.service.is_some() {
             continue;
         }
         let change = match (&edit.artwork, &picture) {
@@ -214,8 +214,16 @@ pub fn remove_tracks(
         let mut conn = db.lock();
         let tx = conn.transaction()?;
         for track in &tracks {
+            // The link goes too, whether the song was only online or both.
+            tx.execute(
+                "DELETE FROM online_songs WHERE track_id = ?1
+                    OR id = (SELECT online_id FROM tracks WHERE id = ?1)",
+                [track.id],
+            )?;
             tx.execute("DELETE FROM tracks WHERE id = ?", [track.id])?;
-            tx.execute("INSERT OR IGNORE INTO excluded_files (path) VALUES (?)", [&track.path])?;
+            if track.service.is_none() {
+                tx.execute("INSERT OR IGNORE INTO excluded_files (path) VALUES (?)", [&track.path])?;
+            }
         }
         tx.commit()?;
         artwork.delete(&store::prune(&conn)?);

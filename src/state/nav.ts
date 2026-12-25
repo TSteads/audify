@@ -1,13 +1,15 @@
 import { create } from "zustand";
 
-import type { Service } from "../lib/types";
+import type { MusicPlayer, Service } from "../lib/types";
 
 export type LibraryTab = "songs" | "artists" | "albums" | "genres" | "added";
 
 export type Route =
-  | { page: "home" | "playlists" | "folders" | "recent" | "liked" | "missing" }
+  | { page: "home" | "playlists" | "folders" | "recent" | "liked" | "missing" | "installed" }
   | { page: "import" | "importScan" }
-  | { page: "importService"; service: Service }
+  | { page: "importFrom"; via: "browser" | "app" }
+  | { page: "importService"; service: Service; via?: "browser" | "app" }
+  | { page: "importPlayer"; player: MusicPlayer }
   | { page: "importBatch"; id: number }
   | { page: "online"; tab: "songs" | "artists" }
   | { page: "library"; tab: LibraryTab }
@@ -56,11 +58,41 @@ export function routeKey(route: Route): string {
     case "genre":
       return `genre:${route.name}`;
     case "importService":
-      return `import:${route.service}`;
+      return `import:${route.service}:${route.via ?? "browser"}`;
+    case "importFrom":
+      return `import:${route.via}`;
+    case "importPlayer":
+      return `import:${route.player}`;
     case "library":
       return `library:${route.tab}`;
     default:
       return route.page;
+  }
+}
+
+/** The place a play context stands for, if it is one that can be opened. */
+export function routeOfKey(key: string): Route | null {
+  // Behind a "@" is the music service the list was limited to.
+  const [page, rest = ""] = key.split("@")[0].split(/:(.*)/s);
+  switch (page) {
+    case "artist":
+    case "album":
+    case "playlist":
+      return { page, id: Number(rest) };
+    case "genre":
+      return { page, name: rest };
+    case "library":
+      return { page, tab: rest as LibraryTab };
+    case "online":
+      return { page, tab: "songs" };
+    case "home":
+    case "recent":
+    case "liked":
+    case "installed":
+    case "missing":
+      return { page };
+    default:
+      return null;
   }
 }
 

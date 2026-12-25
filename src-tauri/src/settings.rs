@@ -5,9 +5,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
+use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::audio::equaliser::{BANDS, RANGE};
 use crate::db::Db;
 use crate::error::{Error, Result};
 
@@ -73,21 +75,49 @@ pub struct Settings {
     pub animations: bool,
 
     // Interface
+    pub sidebar_open: bool,
+    /// The tabs from top to bottom. Empty means the usual order.
+    pub sidebar_order: Vec<String>,
     pub hidden_sidebar: Vec<String>,
     pub hidden_home: Vec<String>,
+    /// "sidebar", "content" and "queue" from left to right.
+    pub panel_order: Vec<String>,
+    /// What the players of the services are below: one of the panels.
+    pub player_place: String,
+    /// Sizes the user dragged them to, in pixels. 0 means the usual size.
+    pub sidebar_width: f64,
+    pub queue_width: f64,
+    pub player_height: f64,
+    /// The music service picked in each place, such as "library" to "spotify".
+    pub service_tabs: BTreeMap<String, String>,
     pub compact_player: bool,
     pub start_page: String,
+    /// The last year whose look back was opened by itself.
+    pub wrapped_seen: i32,
     pub close_to_tray: bool,
     pub minimize_to_tray: bool,
     pub autostart: bool,
     pub start_minimized: bool,
     pub notifications: bool,
 
+    // Privacy
+    /// Pictures from Spotify, SoundCloud and YouTube: "ask", "on" or "off".
+    pub online_covers: String,
+    /// Shows the current song in the user's Discord profile.
+    pub discord: bool,
+    /// Stays above games there, see `integrations::discord`.
+    pub discord_first: bool,
+    /// The Discord application that does it, if not the built-in one.
+    pub discord_app: String,
+
     // Playback
     pub remember_volume: bool,
     pub default_volume: f64,
     pub crossfade: f64,
     pub gapless: bool,
+    pub equaliser: bool,
+    /// In decibels, from the lowest band to the highest.
+    pub equaliser_bands: [f64; BANDS],
     pub default_shuffle: String,
     pub default_repeat: String,
     pub output_device: Option<String>,
@@ -109,25 +139,45 @@ pub struct Settings {
     pub shortcuts: BTreeMap<String, Shortcut>,
 }
 
+/// Inside Audify, the same keys as in Spotify. Everywhere else they need three
+/// more, so that they are never pressed by accident while typing or in a game.
+/// Ctrl+Alt alone is taken by too many programs, and types letters on some keyboards.
 pub fn default_shortcuts() -> BTreeMap<String, Shortcut> {
     [
-        ("playPause", "Space"),
-        ("next", "Ctrl+ArrowRight"),
-        ("previous", "Ctrl+ArrowLeft"),
-        ("volumeUp", "Ctrl+ArrowUp"),
-        ("volumeDown", "Ctrl+ArrowDown"),
-        ("mute", "Ctrl+M"),
-        ("like", "Ctrl+L"),
-        ("shuffle", "Ctrl+S"),
-        ("repeat", "Ctrl+R"),
-        ("search", "Ctrl+K"),
-        ("queue", "Ctrl+Q"),
-        ("miniPlayer", "Ctrl+Shift+M"),
+        ("playPause", "Space", "Ctrl+Alt+Shift+Space"),
+        ("next", "Ctrl+ArrowRight", "Ctrl+Alt+Shift+ArrowRight"),
+        ("previous", "Ctrl+ArrowLeft", "Ctrl+Alt+Shift+ArrowLeft"),
+        ("seekForward", "Shift+ArrowRight", ""),
+        ("seekBack", "Shift+ArrowLeft", ""),
+        ("volumeUp", "Ctrl+ArrowUp", "Ctrl+Alt+Shift+ArrowUp"),
+        ("volumeDown", "Ctrl+ArrowDown", "Ctrl+Alt+Shift+ArrowDown"),
+        ("mute", "M", "Ctrl+Alt+Shift+M"),
+        ("like", "Alt+Shift+B", "Ctrl+Alt+Shift+B"),
+        ("shuffle", "Ctrl+S", ""),
+        ("repeat", "Ctrl+R", ""),
+        ("search", "Ctrl+K", ""),
+        ("filter", "Ctrl+F", ""),
+        ("home", "Alt+Shift+H", ""),
+        ("library", "Alt+Shift+0", ""),
+        ("playlists", "Alt+Shift+1", ""),
+        ("artists", "Alt+Shift+3", ""),
+        ("albums", "Alt+Shift+4", ""),
+        ("liked", "Alt+Shift+S", ""),
+        ("nowPlaying", "Alt+Shift+J", ""),
+        ("queue", "Alt+Shift+Q", ""),
+        ("sidebar", "Alt+Shift+L", ""),
+        ("miniPlayer", "Alt+Shift+M", ""),
+        ("settings", "Ctrl+Comma", ""),
+        ("shortcuts", "Ctrl+Slash", ""),
     ]
     .into_iter()
-    .map(|(action, app)| (action.to_string(), Shortcut { app: app.into(), global: String::new() }))
+    .map(|(action, app, global)| {
+        (action.to_string(), Shortcut { app: app.into(), global: global.into() })
+    })
     .collect()
 }
+
+const PANELS: [&str; 3] = ["sidebar", "content", "queue"];
 
 impl Default for Settings {
     fn default() -> Self {
@@ -142,20 +192,36 @@ impl Default for Settings {
             zoom: 1.0,
             animations: true,
 
+            sidebar_open: true,
+            sidebar_order: vec![],
             hidden_sidebar: vec![],
             hidden_home: vec![],
+            panel_order: PANELS.map(String::from).to_vec(),
+            player_place: "sidebar".into(),
+            sidebar_width: 0.0,
+            queue_width: 0.0,
+            player_height: 0.0,
+            service_tabs: BTreeMap::new(),
             compact_player: false,
             start_page: "home".into(),
+            wrapped_seen: 0,
             close_to_tray: false,
             minimize_to_tray: false,
             autostart: false,
             start_minimized: true,
             notifications: false,
 
+            online_covers: "ask".into(),
+            discord: false,
+            discord_first: false,
+            discord_app: String::new(),
+
             remember_volume: true,
-            default_volume: 0.7,
+            default_volume: 0.4,
             crossfade: 0.0,
             gapless: true,
+            equaliser: false,
+            equaliser_bands: [0.0; BANDS],
             default_shuffle: "remember".into(),
             default_repeat: "remember".into(),
             output_device: None,
@@ -187,6 +253,8 @@ impl Settings {
     fn sanitise(mut self) -> Self {
         self.default_volume = self.default_volume.clamp(0.0, 1.0);
         self.crossfade = self.crossfade.clamp(0.0, 12.0);
+        let range = f64::from(RANGE);
+        self.equaliser_bands = self.equaliser_bands.map(|gain| gain.clamp(-range, range));
         self.zoom = self.zoom.clamp(0.8, 1.5);
         self.artwork_size = self.artwork_size.clamp(300, 2000);
         if !is_colour(&self.accent) {
@@ -194,9 +262,34 @@ impl Settings {
         }
         self.dark_colours.retain(|_, colour| is_colour(colour));
         self.light_colours.retain(|_, colour| is_colour(colour));
+        let mut panels = self.panel_order.clone();
+        panels.sort();
+        let mut known = PANELS;
+        known.sort();
+        if panels != known {
+            self.panel_order = Self::default().panel_order;
+        }
+        if !PANELS.contains(&self.player_place.as_str()) {
+            self.player_place = Self::default().player_place;
+        }
+        for size in [&mut self.sidebar_width, &mut self.queue_width, &mut self.player_height] {
+            *size = size.clamp(0.0, 2000.0);
+        }
         // Make sure actions added in newer versions exist.
-        for (action, shortcut) in default_shortcuts() {
-            self.shortcuts.entry(action).or_insert(shortcut);
+        for (action, mut shortcut) in default_shortcuts() {
+            if self.shortcuts.contains_key(&action) {
+                continue;
+            }
+            // What the user chose for something else stays with that.
+            for own in self.shortcuts.values() {
+                if own.app == shortcut.app {
+                    shortcut.app.clear();
+                }
+                if own.global == shortcut.global {
+                    shortcut.global.clear();
+                }
+            }
+            self.shortcuts.insert(action, shortcut);
         }
         self
     }
@@ -207,25 +300,27 @@ pub struct SettingsStore {
     current: RwLock<Settings>,
 }
 
+/// The settings in a database, with the defaults for everything else.
+pub fn read(conn: &Connection) -> Result<Settings> {
+    let mut stored = Map::new();
+    let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (key, value) = row?;
+        if let Ok(value) = serde_json::from_str(&value) {
+            stored.insert(key, value);
+        }
+    }
+    Ok(merge(&Settings::default(), stored).sanitise())
+}
+
 impl SettingsStore {
     pub fn load(db: Arc<Db>, default_library: String) -> Result<Self> {
-        let mut stored = Map::new();
-        {
-            let conn = db.lock();
-            let mut stmt = conn.prepare("SELECT key, value FROM settings")?;
-            let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            for row in rows {
-                let (key, value) = row?;
-                if let Ok(value) = serde_json::from_str(&value) {
-                    stored.insert(key, value);
-                }
-            }
-        }
-        let mut settings = merge(&Settings::default(), stored);
+        let mut settings = read(&db.lock())?;
         if settings.library_path.is_empty() {
             settings.library_path = default_library;
         }
-        Ok(Self { db, current: RwLock::new(settings.sanitise()) })
+        Ok(Self { db, current: RwLock::new(settings) })
     }
 
     pub fn get(&self) -> Settings {
@@ -296,6 +391,40 @@ mod tests {
 
     fn patch(value: Value) -> Map<String, Value> {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn new_shortcuts_leave_the_users_own_alone() {
+        let mut settings = Settings::default();
+        // As if saved before the filter had a shortcut, with its keys for shuffle.
+        settings.shortcuts.remove("filter");
+        settings.shortcuts.get_mut("shuffle").unwrap().app = "Ctrl+F".into();
+        let settings = settings.sanitise();
+        assert_eq!(settings.shortcuts["shuffle"].app, "Ctrl+F");
+        assert_eq!(settings.shortcuts["filter"].app, "");
+
+        let mut combos: Vec<String> = default_shortcuts()
+            .into_values()
+            .flat_map(|s| [s.app, s.global])
+            .filter(|combo| !combo.is_empty())
+            .collect();
+        let all = combos.len();
+        combos.sort();
+        combos.dedup();
+        assert_eq!(combos.len(), all, "two actions share a shortcut");
+    }
+
+    #[test]
+    fn panels_are_always_complete() {
+        let settings = Settings {
+            panel_order: vec!["queue".into(), "queue".into(), "content".into()],
+            player_place: "nowhere".into(),
+            sidebar_width: -5.0,
+            ..Settings::default()
+        }
+        .sanitise();
+        assert_eq!(settings.panel_order, PANELS);
+        assert_eq!((settings.player_place.as_str(), settings.sidebar_width), ("sidebar", 0.0));
     }
 
     #[test]

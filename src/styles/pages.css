@@ -69,7 +69,9 @@
   display: flex;
   gap: 22px;
   margin-top: 14px;
+  overflow-x: auto;
   border-bottom: 1px solid var(--line);
+  scrollbar-width: none;
 }
 
 .tabs button {
@@ -90,7 +92,7 @@
   content: "";
   position: absolute;
   right: 0;
-  bottom: -1px;
+  bottom: 0;
   left: 0;
   height: 2px;
   border-radius: 1px;
@@ -164,13 +166,34 @@
   transition: background var(--quick), color var(--quick);
 }
 
+.service-tabs {
+  margin-bottom: 8px;
+}
+
+/* Narrow enough for a single line in the sidebar. */
+.service-tabs[data-small] {
+  gap: 1px;
+  margin: 0 0 6px 6px;
+}
+
+.service-tabs[data-small] button {
+  height: 24px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+
+.service-tabs[data-small] button[aria-pressed="false"]:not(:hover) {
+  background: none;
+  color: var(--dim);
+}
+
 .chips button:hover:not(:disabled) {
   background: var(--raised-hover);
 }
 
 .chips button span {
   margin-left: 3px;
-  color: var(--faint);
+  color: var(--dim);
   font-weight: 500;
 }
 
@@ -377,23 +400,46 @@
   font-variant-numeric: tabular-nums;
 }
 
-.row-play {
-  position: absolute;
-  display: grid;
-  place-items: center;
-  width: 32px;
-  height: 32px;
-  color: var(--text);
-  opacity: 0;
+.cover {
+  position: relative;
+  flex: none;
 }
 
-.track-row:hover .row-play,
-.row-play:focus-visible {
+/* Lies over the cover of a song, or over its number where there is none. */
+.cover-play {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: rgb(0 0 0 / 0.55);
+  color: #fff;
+  opacity: 0;
+  transition: opacity var(--quick), background var(--quick);
+}
+
+.cover-play:hover {
+  background: rgb(0 0 0 / 0.72);
+}
+
+:is(.track-row, .song-line):hover .cover-play,
+:is(.track-row, .song-line)[data-current] .cover .cover-play,
+.cover-play:focus-visible {
   opacity: 1;
 }
 
-.track-row:hover .track-number,
-.track-index:has(.row-play:focus-visible) .track-number {
+.track-index .cover-play {
+  inset: 50% auto auto 50%;
+  width: 34px;
+  height: 34px;
+  background: none;
+  color: var(--text);
+  transform: translate(-50%, -50%);
+}
+
+.track-row:hover .track-index:has(.cover-play) .track-number,
+.track-index:has(.cover-play:focus-visible) .track-number {
   opacity: 0;
 }
 
@@ -573,12 +619,16 @@
 
   .tabs {
     gap: 16px;
-    overflow-x: auto;
-    scrollbar-width: none;
   }
 
   .toolbar {
     flex-wrap: wrap;
+  }
+
+  /* On one line with the order. */
+  .toolbar .filter-field {
+    flex: 1 1 120px;
+    width: auto;
   }
 }
 
@@ -949,6 +999,53 @@
   box-shadow: 0 1px 5px rgb(0 0 0 / 0.45);
 }
 
+.equaliser-bands {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  padding: 16px 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.equaliser-band {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.equaliser-band input {
+  appearance: none;
+  width: 4px;
+  height: 150px;
+  border-radius: 2px;
+  background: linear-gradient(to top, var(--accent) var(--fill), var(--track) var(--fill));
+  writing-mode: vertical-lr;
+  direction: rtl;
+}
+
+.equaliser-band input::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-inline: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 5px rgb(0 0 0 / 0.45);
+}
+
+.discord-portal {
+  margin-top: 8px;
+  padding-left: 0;
+}
+
+.field-problem {
+  color: var(--danger);
+}
+
 .check-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
@@ -1233,6 +1330,18 @@
   margin-bottom: 20px;
 }
 
+.shortcut-heads h2 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 .shortcut-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 200px 200px;
@@ -1250,6 +1359,18 @@
   color: var(--faint);
   font-size: 13px;
   font-weight: 600;
+}
+
+@container (max-width: 700px) {
+  .shortcut-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    padding-block: 9px;
+  }
+
+  .shortcut-row > :first-child {
+    grid-column: 1 / -1;
+    margin-bottom: 4px;
+  }
 }
 
 .shortcut-cell {
@@ -1362,4 +1483,78 @@ input.licence-filter:not([type]) {
   font: 12px/1.5 Consolas, monospace;
   white-space: pre-wrap;
   user-select: text;
+}
+
+/* The privacy policy and the terms */
+
+.document {
+  max-width: 720px;
+  padding: 6px 20px 16px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--raised) 60%, var(--panel));
+  color: var(--dim);
+  user-select: text;
+}
+
+.document h3 {
+  margin: 20px 0 6px;
+  color: var(--text);
+  font-size: 15px;
+}
+
+.document p,
+.document ul {
+  margin: 8px 0;
+}
+
+.document ul {
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.document li + li {
+  margin-top: 5px;
+}
+
+.document strong,
+.document th {
+  color: var(--text);
+}
+
+.document .text-link {
+  display: inline;
+  overflow: visible;
+  white-space: normal;
+  text-align: left;
+  color: var(--accent-text);
+  text-decoration: underline;
+}
+
+.document code {
+  font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+}
+
+.document table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.document :is(th, td) {
+  padding: 7px 14px 7px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+/* Tells songs that a service plays from the ones on this PC. */
+.service-badge {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--raised-hover);
+  color: var(--dim);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 17px;
 }

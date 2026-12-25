@@ -16,6 +16,7 @@ use cpal::traits::StreamTrait;
 use parking_lot::Mutex;
 
 use super::decoder::{DecodeError, TrackDecoder};
+use super::equaliser::{Tone, BANDS};
 use super::output::{self, Output};
 pub use super::output::{devices as output_devices, DeviceInfo};
 use super::Frame;
@@ -48,6 +49,8 @@ pub enum Command {
     Stop,
     Seek(f64),
     SetVolume(f32),
+    /// How much louder each band is, in decibels.
+    SetEqualiser([f32; BANDS]),
     SetCrossfade(f64),
     SetGapless(bool),
     SetDevice(Option<String>),
@@ -87,7 +90,8 @@ impl Engine {
             audible: audible.clone(),
             output: None,
             device: None,
-            volume: 0.7,
+            volume: 0.4,
+            tone: Arc::default(),
             crossfade: 0.0,
             gapless: true,
             playing: false,
@@ -155,6 +159,7 @@ struct Worker {
     output: Option<Output>,
     device: Option<String>,
     volume: f32,
+    tone: Arc<Tone>,
     crossfade: f64,
     gapless: bool,
     playing: bool,
@@ -227,6 +232,7 @@ impl Worker {
                     output.shared.volume.store(volume.to_bits(), Ordering::Relaxed);
                 }
             }
+            Command::SetEqualiser(gains) => self.tone.set(gains),
             Command::SetCrossfade(seconds) => self.crossfade = seconds,
             Command::SetGapless(gapless) => self.gapless = gapless,
             Command::SetDevice(device) => {
@@ -245,7 +251,7 @@ impl Worker {
         if self.output.is_some() {
             return true;
         }
-        match Output::open(self.device.as_deref(), self.volume) {
+        match Output::open(self.device.as_deref(), self.volume, self.tone.clone()) {
             Ok(output) => {
                 if output.fell_back {
                     self.emit(Event::DeviceFellBack);

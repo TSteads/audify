@@ -4,6 +4,7 @@ import "./styles/shell.css";
 import "./styles/pages.css";
 import "./styles/import.css";
 import "./styles/overlays.css";
+import "./styles/wrapped.css";
 
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode } from "react";

@@ -9,6 +9,8 @@ export type DragPayload =
   | { type: "tracks"; ids: number[]; label: string; from?: { playlist: number; entries: number[] } }
   | { type: "playlist"; id: number; label: string }
   | { type: "folder"; id: number; label: string }
+  | { type: "tab"; id: string; label: string }
+  | { type: "panel"; id: "sidebar" | "queue" | "player"; label: string }
   | { type: "queue"; uid: number; trackId: number; label: string };
 
 export type DropPlace = "before" | "inside" | "after";
@@ -57,7 +59,9 @@ function findTarget(x: number, y: number, payload: DragPayload): DragStore["over
     const places = targets.get(id)?.accepts(payload) ?? [];
     if (places.length > 0) {
       const box = element.getBoundingClientRect();
-      const offset = (y - box.top) / box.height;
+      // Panels stand side by side, everything else is stacked.
+      const offset =
+        payload.type === "panel" ? (x - box.left) / box.width : (y - box.top) / box.height;
       if (!places.includes("inside")) {
         const place = offset < 0.5 ? "before" : "after";
         return { id, place: places.includes(place) ? place : places[0] };

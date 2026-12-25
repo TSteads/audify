@@ -3,6 +3,7 @@ import {
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   Repeat,
   Repeat1,
   Shuffle,
@@ -19,10 +20,11 @@ import { comboLabel } from "../lib/shortcuts";
 import { navigate } from "../state/nav";
 import { player, usePlayer } from "../state/player";
 import { useSetting } from "../state/settings";
-import { attempt, openMenu, toastError, toggleQueue, useUi } from "../state/ui";
+import { attempt, openMenu, openMenuAbove, toastError, toggleQueue, useUi } from "../state/ui";
+import { ArtistLinks } from "./ArtistLinks";
 import { Artwork } from "./Artwork";
 import { IconButton, LikeButton } from "./controls";
-import { songMenu } from "./menus";
+import { playlistChoices, songMenu } from "./menus";
 import { SeekBar } from "./SeekBar";
 
 function useHint(label: string, action: string): string {
@@ -35,6 +37,7 @@ export function TransportControls({ large = 38 }: { large?: number }) {
   const repeatLabel = { off: "Repeat all", all: "Repeat one song", one: "Turn repeat off" }[repeat];
   return (
     <div className="transport">
+      <LikeButton id={track?.id ?? 0} liked={track?.liked ?? false} disabled={!track} />
       <IconButton
         icon={Shuffle}
         size={17}
@@ -80,6 +83,17 @@ export function TransportControls({ large = 38 }: { large?: number }) {
         label={useHint(repeatLabel, "repeat")}
         onClick={player.cycleRepeat}
       />
+      <IconButton
+        icon={Plus}
+        size={20}
+        label="Add to a playlist"
+        aria-haspopup="menu"
+        disabled={!track}
+        onClick={(event) => {
+          const id = track!.id;
+          openMenuAbove(event.currentTarget, playlistChoices(() => Promise.resolve([id])));
+        }}
+      />
     </div>
   );
 }
@@ -87,6 +101,7 @@ export function TransportControls({ large = 38 }: { large?: number }) {
 export function Volume() {
   const volume = usePlayer((s) => (s.muted ? 0 : s.volume));
   const muted = usePlayer((s) => s.muted);
+  const fixed = usePlayer((s) => s.online?.service === "spotify");
   const bar = useRef<HTMLDivElement>(null);
   const Icon = volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
 
@@ -97,6 +112,7 @@ export function Volume() {
   return (
     <div
       className="volume"
+      data-fixed={fixed || undefined}
       onWheel={(event) => player.changeVolume(event.deltaY < 0 ? 0.05 : -0.05)}
     >
       <IconButton
@@ -113,7 +129,11 @@ export function Volume() {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={Math.round(volume * 100)}
-        title={`${Math.round(volume * 100)}%`}
+        title={
+          fixed
+            ? "Spotify’s player always uses the volume of Windows"
+            : `${Math.round(volume * 100)}%`
+        }
         onPointerDown={(event) => {
           if (event.button !== 0) return;
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -172,15 +192,8 @@ export function PlayerBar() {
               <span className="now-title" title={track.title}>
                 {track.title}
               </span>
-              <button
-                type="button"
-                className="text-link"
-                onClick={() => navigate({ page: "artist", id: track.artistId })}
-              >
-                {track.artist}
-              </button>
+              <ArtistLinks artists={track.artists} name={track.artist} />
             </div>
-            <LikeButton id={track.id} liked={track.liked} />
           </>
         ) : (
           <span className="now-empty">Pick a song to start listening</span>

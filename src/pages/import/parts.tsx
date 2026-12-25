@@ -5,6 +5,7 @@ import { useState } from "react";
 
 import { Artwork } from "../../components/Artwork";
 import { SERVICES } from "../../state/imports";
+import { useSetting } from "../../state/settings";
 import { attempt } from "../../state/ui";
 
 /** A cover from the library, else from the web, else a placeholder. */
@@ -20,7 +21,8 @@ export function Cover({
   kind?: "song" | "playlist" | "artist" | "liked";
 }) {
   const [failed, setFailed] = useState<string | null>(null);
-  if (!id && url && failed !== url) {
+  const online = useSetting("onlineCovers") === "on";
+  if (!id && url && online && failed !== url) {
     return (
       <div className={`artwork ${kind === "artist" ? "round" : ""}`}>
         <img

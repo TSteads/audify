@@ -1,4 +1,8 @@
 //! Connects the queue, the library and the audio engine.
+//!
+//! Songs from Spotify, SoundCloud and YouTube have no file. For those, the
+//! interface shows the service's own player, does what `PlayerState::online`
+//! says, and reports back through `Player::report`.
 
 pub mod queue;
 
@@ -11,10 +15,11 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
+use crate::audio::equaliser::BANDS;
 use crate::audio::engine::{Audible, Command, Engine, Event, Song, Token};
 use crate::db::{now_ms, Db};
 use crate::error::Result;
-use crate::library::{queries, store, Track};
+use crate::library::{queries, recap, store, Track};
 use crate::settings::Settings;
 use queue::{Item, Queue, Repeat, Uid};
 
@@ -22,6 +27,8 @@ use queue::{Item, Queue, Repeat, Uid};
 const RESTART_AFTER: f64 = 3.0;
 /// A song counts as played after this many seconds, or half its length.
 const PLAYED_AFTER: f64 = 10.0;
+/// How often the time spent on a song is written down.
+const NOTE_EVERY: f64 = 5.0;
 const SAVE_KEY: &str = "player";
 
 #[derive(Clone, Debug, Serialize)]
@@ -42,6 +49,39 @@ pub struct PlayerState {
     pub queue_length: usize,
     /// Changes whenever the queue does.
     pub queue_version: u64,
+    /// Set while the current song is one that a service plays.
+    pub online: Option<Online>,
+}
+
+/// What the player of a service should be doing.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Online {
+    /// Different each time a song is started.
+    pub token: Token,
+    pub service: String,
+    pub service_id: String,
+    pub url: String,
+    /// Goes up with every jump to another position, which is in `position`.
+    pub jump: u32,
+    /// Goes up with everything the user asks for. What the player reports
+    /// belongs to one of these, so that reports from before are recognised.
+    pub turn: u32,
+    /// Whether it can be heard. Players need a moment to load.
+    pub running: bool,
+}
+
+/// What the player of a service did.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Report {
+    Playing { position: f64, duration: f64 },
+    /// Sent every second while it plays.
+    Progress { position: f64, duration: f64 },
+    Paused { position: f64 },
+    Ended,
+    /// `skip` is set if only this song cannot be played.
+    Failed { message: String, skip: bool },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -82,6 +122,28 @@ struct Loaded {
     uid: Uid,
 }
 
+/// Playback that happens in the player of a service.
+struct Remote {
+    online: Online,
+    position: f64,
+    /// When `position` was reported, while it is moving.
+    since: Option<Instant>,
+    /// The service may play less than the whole song.
+    duration: Option<f64>,
+    started: bool,
+}
+
+impl Remote {
+    fn position(&self) -> f64 {
+        self.position + self.since.map_or(0.0, |since| since.elapsed().as_secs_f64())
+    }
+}
+
+enum Source {
+    File(PathBuf),
+    Online { service: String, service_id: String, url: String },
+}
+
 struct State {
     queue: Queue,
     context: Option<serde_json::Value>,
@@ -89,8 +151,10 @@ struct State {
     volume: f64,
     muted: bool,
     tokens: Token,
-    /// The song the engine was told to play.
+    /// The song the engine, or a service, was told to play.
     loaded: Option<Loaded>,
+    /// Set if a service plays it.
+    remote: Option<Remote>,
     /// The song the engine was told to continue with.
     upcoming: Option<Loaded>,
     /// Queue entries that failed to play, so they are not tried again.
@@ -98,7 +162,9 @@ struct State {
     /// Position to resume from before anything was sent to the engine.
     pending_position: Option<f64>,
     listened: f64,
-    counted: bool,
+    /// Set once the song counts as played: its entry in the listening history,
+    /// and how much of `listened` is in there.
+    noted: Option<(i64, f64)>,
     auto_continue: bool,
     remember_position: bool,
     queue_version: u64,
@@ -164,10 +230,11 @@ impl Player {
                 muted: saved.muted && settings.remember_volume,
                 tokens: 0,
                 loaded: None,
+                remote: None,
                 upcoming: None,
                 failed: HashSet::new(),
                 listened: 0.0,
-                counted: false,
+                noted: None,
                 auto_continue: settings.auto_continue,
                 remember_position: settings.remember_position,
                 queue_version: 1,
@@ -217,10 +284,19 @@ impl Player {
         }
     }
 
+    /// Changes the sound of music files, in decibels for each band.
+    pub fn set_equaliser(&self, bands: &[f64; BANDS]) {
+        self.engine.send(Command::SetEqualiser(bands.map(|gain| gain as f32)));
+    }
+
     pub fn apply_settings(&self, settings: &Settings) {
         self.engine.send(Command::SetDevice(settings.output_device.clone()));
         self.engine.send(Command::SetCrossfade(settings.crossfade));
         self.engine.send(Command::SetGapless(settings.gapless));
+        self.set_equaliser(match settings.equaliser {
+            true => &settings.equaliser_bands,
+            false => &[0.0; BANDS],
+        });
         let mut state = self.state.lock();
         state.remember_position = settings.remember_position;
         if state.auto_continue != settings.auto_continue {
@@ -232,6 +308,9 @@ impl Player {
     // ---- State -----------------------------------------------------------
 
     fn position(&self, state: &State) -> f64 {
+        if let Some(remote) = &state.remote {
+            return remote.position();
+        }
         let Audible { token, position } = self.engine.audible();
         match (&state.loaded, state.pending_position) {
             (_, Some(pending)) => pending,
@@ -248,7 +327,11 @@ impl Player {
     fn snapshot_of(&self, state: &State) -> PlayerState {
         let item = state.queue.current();
         let track = item.and_then(|i| queries::track(&self.db.lock(), i.track_id).ok().flatten());
-        let duration = track.as_ref().map_or(0.0, |t| t.duration);
+        let duration = state
+            .remote
+            .as_ref()
+            .and_then(|r| r.duration)
+            .unwrap_or(track.as_ref().map_or(0.0, |t| t.duration));
         PlayerState {
             playing: state.playing,
             uid: item.map(|i| i.uid),
@@ -263,6 +346,10 @@ impl Player {
             has_next: state.queue.next(false, &state.failed).is_some(),
             queue_length: state.queue.items().len(),
             queue_version: state.queue_version,
+            online: state
+                .remote
+                .as_ref()
+                .map(|r| Online { running: r.since.is_some(), ..r.online.clone() }),
         }
     }
 
@@ -315,38 +402,68 @@ impl Player {
 
     // ---- Talking to the engine -------------------------------------------
 
-    fn song(&self, state: &mut State, item: &Item) -> Option<Song> {
-        let path: String = self
-            .db
+    fn source(&self, track: i64) -> Option<Source> {
+        self.db
             .lock()
-            .query_row("SELECT path FROM tracks WHERE id = ?", [item.track_id], |r| r.get(0))
-            .ok()?;
-        state.tokens += 1;
-        Some(Song { token: state.tokens, path: PathBuf::from(path) })
+            .query_row(
+                "SELECT t.path, o.service, o.service_id, o.url FROM tracks t
+                 LEFT JOIN online_songs o ON o.id = t.online_id WHERE t.id = ?",
+                [track],
+                |r| {
+                    Ok(match r.get::<_, Option<String>>(1)? {
+                        Some(service) => {
+                            Source::Online { service, service_id: r.get(2)?, url: r.get(3)? }
+                        }
+                        None => Source::File(PathBuf::from(r.get::<_, String>(0)?)),
+                    })
+                },
+            )
+            .ok()
     }
 
     /// Loads the queue's current song into the engine.
     fn load(&self, state: &mut State, play: bool, position: f64) {
         state.pending_position = None;
-        state.listened = 0.0;
-        state.counted = false;
+        self.finish_play(state);
         state.upcoming = None;
+        state.remote = None;
         let Some(item) = state.queue.current().cloned() else {
             state.loaded = None;
             state.playing = false;
             self.engine.send(Command::Stop);
             return;
         };
-        let Some(song) = self.song(state, &item) else { return };
+        let Some(source) = self.source(item.track_id) else { return };
+        state.tokens += 1;
+        let token = state.tokens;
         state.playing = play;
-        state.loaded = Some(Loaded { token: song.token, uid: item.uid });
-        self.engine.send(Command::Play { song, position, paused: !play });
-        self.sync_next(state);
+        state.loaded = Some(Loaded { token, uid: item.uid });
+        match source {
+            Source::File(path) => {
+                self.engine.send(Command::Play {
+                    song: Song { token, path },
+                    position,
+                    paused: !play,
+                });
+                self.sync_next(state);
+            }
+            Source::Online { service, service_id, url } => {
+                self.engine.send(Command::Stop);
+                state.remote = Some(Remote {
+                    online: Online { token, service, service_id, url, jump: 0, turn: 0, running: false },
+                    position,
+                    since: None,
+                    duration: None,
+                    started: false,
+                });
+            }
+        }
     }
 
     /// Keeps the engine informed about what follows the current song.
     fn sync_next(&self, state: &mut State) {
-        if state.loaded.is_none() {
+        // After a service's player, the next song is always started by hand.
+        if state.loaded.is_none() || state.remote.is_some() {
             return;
         }
         let next = if state.auto_continue || state.queue.repeat == Repeat::One {
@@ -357,7 +474,15 @@ impl Player {
         match next {
             Some(item) if state.upcoming.as_ref().is_some_and(|u| u.uid == item.uid) => {}
             Some(item) => {
-                let song = self.song(state, &item);
+                // The engine cannot go on with an online song. Once it reports
+                // the end of this one, that song is loaded.
+                let song = match self.source(item.track_id) {
+                    Some(Source::File(path)) => {
+                        state.tokens += 1;
+                        Some(Song { token: state.tokens, path })
+                    }
+                    _ => None,
+                };
                 state.upcoming =
                     song.as_ref().map(|s| Loaded { token: s.token, uid: item.uid });
                 self.engine.send(Command::SetNext(song));
@@ -382,8 +507,7 @@ impl Player {
                         return self.publish(state);
                     }
                     state.loaded = Some(upcoming);
-                    state.listened = 0.0;
-                    state.counted = false;
+                    self.finish_play(&mut state);
                     self.sync_next(&mut state);
                 } else if state.loaded.as_ref().is_none_or(|l| l.token != token) {
                     return; // Left over from an earlier request.
@@ -455,6 +579,7 @@ impl Player {
                 _ => {
                     state.playing = false;
                     state.loaded = None;
+                    state.remote = None;
                     state.upcoming = None;
                     state.pending_position = Some(0.0);
                 }
@@ -476,13 +601,89 @@ impl Player {
         }
     }
 
+    /// Takes in what the player of a service did. Reports about an earlier
+    /// song arrive late and are ignored.
+    pub fn report(&self, token: Token, turn: u32, report: Report) {
+        let mut state = self.state.lock();
+        let Some(online) = state.remote.as_ref().map(|r| &r.online) else { return };
+        let over = matches!(report, Report::Ended | Report::Failed { .. });
+        if online.token != token || (!over && online.turn != turn) {
+            return;
+        }
+        match report {
+            Report::Progress { .. } if !state.playing => {}
+            Report::Playing { position, duration } | Report::Progress { position, duration } => {
+                let State { remote: Some(remote), playing, queue, .. } = &mut *state else { return };
+                let duration = (duration > 0.0).then_some(duration);
+                let news = !*playing
+                    || remote.since.is_none()
+                    || duration.is_some() && duration != remote.duration
+                    || (remote.position() - position).abs() > 1.5;
+                let first = !std::mem::replace(&mut remote.started, true);
+                *playing = true;
+                remote.position = position;
+                remote.since = Some(Instant::now());
+                remote.duration = duration.or(remote.duration);
+                let track = queue.current().map(|i| i.track_id);
+                // Copied lists do not say how long their songs are. Spotify
+                // may only play a part, so its answer does not count.
+                let length = duration.filter(|_| remote.online.service != "spotify");
+                if let (true, Some(id), Some(duration)) = (first, track, length) {
+                    let _ = self.db.lock().execute(
+                        "UPDATE tracks SET duration = ? WHERE id = ? AND duration = 0",
+                        rusqlite::params![duration, id],
+                    );
+                }
+                if news {
+                    self.publish(state);
+                }
+                if let (true, Some(id)) = (first, track) {
+                    let track = queries::track(&self.db.lock(), id).ok().flatten();
+                    if let Some(track) = track {
+                        self.notify(Notice::SongStarted(Box::new(track)));
+                    }
+                }
+            }
+            Report::Paused { position } => {
+                if let Some(remote) = &mut state.remote {
+                    remote.position = position;
+                    remote.since = None;
+                }
+                state.playing = false;
+                self.publish(state);
+            }
+            Report::Ended => {
+                drop(state);
+                self.on_event(Event::Ended(token));
+            }
+            Report::Failed { message, skip: true } => {
+                drop(state);
+                self.on_failure(token, false, &message);
+            }
+            Report::Failed { message, skip: false } => {
+                // The next song would fail as well, so wait for the user.
+                let position = self.position(&state);
+                state.playing = false;
+                state.loaded = None;
+                state.remote = None;
+                state.pending_position = Some(position);
+                self.publish(state);
+                self.notify(Notice::Problem(message));
+            }
+        }
+    }
+
     fn tick(&self, elapsed: f64) {
         let mut state = self.state.lock();
-        if !state.playing {
+        if !state.playing || state.remote.as_ref().is_some_and(|r| r.since.is_none()) {
             return;
         }
         state.listened += elapsed;
-        if state.counted {
+        if let Some((play, noted)) = state.noted {
+            if state.listened - noted >= NOTE_EVERY {
+                self.note(play, state.listened);
+                state.noted = Some((play, state.listened));
+            }
             return;
         }
         let Some(item) = state.queue.current().cloned() else { return };
@@ -490,24 +691,34 @@ impl Player {
         let duration: f64 = conn
             .query_row("SELECT duration FROM tracks WHERE id = ?", [item.track_id], |r| r.get(0))
             .unwrap_or(0.0);
-        if state.listened < PLAYED_AFTER.min(duration / 2.0) {
+        let enough = if duration > 0.0 { PLAYED_AFTER.min(duration / 2.0) } else { PLAYED_AFTER };
+        if state.listened < enough {
             return;
         }
-        state.counted = true;
+        let recorded = recap::start_play(&conn, item.track_id, now_ms(), state.listened);
+        // Even after an error, or it would be tried again every second.
+        state.noted = Some((*recorded.as_ref().unwrap_or(&0), state.listened));
         drop(state);
-        let now = now_ms();
-        let recorded = conn
-            .execute("INSERT INTO history (track_id, played_at) VALUES (?, ?)", [item.track_id, now])
-            .and_then(|_| {
-                conn.execute(
-                    "UPDATE tracks SET play_count = play_count + 1, last_played_at = ? WHERE id = ?",
-                    [now, item.track_id],
-                )
-            });
         drop(conn);
         match recorded {
             Ok(_) => self.notify(Notice::Played(item.track_id)),
             Err(error) => log::error!("could not record history: {error}"),
+        }
+    }
+
+    /// Another song follows, or the same one again.
+    fn finish_play(&self, state: &mut State) {
+        if let Some((play, noted)) = state.noted.take() {
+            if state.listened > noted {
+                self.note(play, state.listened);
+            }
+        }
+        state.listened = 0.0;
+    }
+
+    fn note(&self, play: i64, seconds: f64) {
+        if let Err(error) = recap::set_listened(&self.db.lock(), play, seconds) {
+            log::error!("could not record listening time: {error}");
         }
     }
 
@@ -542,7 +753,10 @@ impl Player {
         }
         if state.loaded.is_some() {
             state.playing = true;
-            self.engine.send(Command::Resume);
+            match &mut state.remote {
+                Some(remote) => remote.online.turn += 1,
+                None => self.engine.send(Command::Resume),
+            }
         } else {
             // First play after a restart, or another try after a failure.
             let position = state.pending_position.unwrap_or(0.0);
@@ -558,7 +772,14 @@ impl Player {
             return;
         }
         state.playing = false;
-        self.engine.send(Command::Pause);
+        match &mut state.remote {
+            Some(remote) => {
+                remote.position = remote.position();
+                remote.since = None;
+                remote.online.turn += 1;
+            }
+            None => self.engine.send(Command::Pause),
+        }
         self.publish(state);
         self.save();
     }
@@ -607,7 +828,13 @@ impl Player {
             return;
         }
         let seconds = seconds.max(0.0);
-        if state.loaded.is_some() {
+        if let Some(remote) = &mut state.remote {
+            remote.position = seconds;
+            remote.since = remote.since.map(|_| Instant::now());
+            remote.online.jump += 1;
+            remote.online.turn += 1;
+            self.publish(state);
+        } else if state.loaded.is_some() {
             self.engine.send(Command::Seek(seconds));
             state.unsaved = true;
             let mut snapshot = self.snapshot_of(&state);
@@ -686,6 +913,25 @@ impl Player {
             Repeat::One => Repeat::Off,
         };
         self.set_repeat(repeat);
+    }
+
+    /// Files took the place of songs that a service played. What is playing
+    /// right now starts again from the file.
+    pub fn substitute(&self, entries: &[(i64, i64)]) {
+        let mut state = self.state.lock();
+        let current = state.queue.current().map(|i| i.track_id);
+        for (old, new) in entries {
+            state.queue.substitute(*old, *new);
+        }
+        state.queue_version += 1;
+        if state.queue.current().map(|i| i.track_id) == current {
+            self.sync_next(&mut state);
+        } else if state.loaded.is_some() {
+            let play = state.playing;
+            let position = self.position(&state);
+            self.load(&mut state, play, position);
+        }
+        self.publish(state);
     }
 
     pub fn current_track(&self) -> Option<i64> {

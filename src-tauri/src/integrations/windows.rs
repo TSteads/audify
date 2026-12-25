@@ -1,19 +1,46 @@
 //! Window behaviour: the tray, the mini player and starting with Windows.
 
+use std::path::Path;
+
+use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, CloseRequestApi, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder, Window};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_opener::OpenerExt;
 
 use super::tray;
 use crate::error::Result;
+use crate::online::player_page;
 use crate::settings::Settings;
 use crate::App;
 
 pub const AUTOSTART_FLAG: &str = "--autostart";
+/// The first three are what Tauri sets by itself. Without the last, the players
+/// of the services would answer the media keys as well as Audify.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HardwareMediaKeyHandling \
+     --autoplay-policy=no-user-gesture-required";
 const MINI: &str = "mini";
 const MINI_POSITION: &str = "mini-position";
 
 fn settings(app: &AppHandle) -> Option<Settings> {
     app.try_state::<App>().map(|state| state.settings.get())
+}
+
+/// Creates the main window, which stays hidden until its content is ready.
+pub fn create_main(app: &AppHandle, player_page: &Path) -> Result<()> {
+    let config = app.config().app.windows.iter().find(|w| w.label == "main");
+    let Some(config) = config else { return Ok(()) };
+    let opener = app.clone();
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .additional_browser_args(BROWSER_ARGS)
+        // Links inside the players of the services belong in the browser.
+        .on_new_window(move |url, _| {
+            if matches!(url.scheme(), "http" | "https") {
+                let _ = opener.opener().open_url(url, None::<&str>);
+            }
+            NewWindowResponse::Deny
+        })
+        .build()?;
+    player_page::serve(&window, player_page)
 }
 
 pub fn show_main(app: &AppHandle) {
@@ -79,6 +106,8 @@ pub fn open_mini(app: &AppHandle) -> Result<()> {
         return Ok(());
     }
     let window = WebviewWindowBuilder::new(app, MINI, WebviewUrl::App("index.html".into()))
+        // Windows of one app have to agree on these.
+        .additional_browser_args(BROWSER_ARGS)
         .title("Audify mini player")
         .inner_size(340.0, 132.0)
         .resizable(false)
@@ -140,6 +169,10 @@ fn saved_mini_position(
 }
 
 pub fn sync_autostart(app: &AppHandle, settings: &Settings) {
+    // Windows would start Audify without that folder.
+    if crate::moved_dir().is_some() {
+        return;
+    }
     let manager = app.autolaunch();
     let enabled = manager.is_enabled().unwrap_or(false);
     let result = match (settings.autostart, enabled) {

@@ -1,10 +1,12 @@
 /** Songs and artists that are only known by a link. */
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Globe, SearchCheck, Trash2, UserRound } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import type { Scroller } from "../../App";
 import { EmptyState, IconButton, Loading } from "../../components/controls";
+import { findOwnCopy } from "../../components/menus";
+import { ServiceTabs, usePicked } from "../../components/ServiceTabs";
 import { api } from "../../lib/api";
 import { count } from "../../lib/format";
 import type { OnlineSong } from "../../lib/types";
@@ -12,32 +14,14 @@ import { SERVICES } from "../../state/imports";
 import { useQuery } from "../../state/library";
 import { navigate } from "../../state/nav";
 import { player } from "../../state/player";
-import { attempt, openDialog } from "../../state/ui";
+import { attempt } from "../../state/ui";
 import { FilterField, PageError } from "../Library";
 import { Cover, open, SourceLink } from "./parts";
 
-/** Lets the user say which song in the library an online song is. */
-export function findOnlineSong(song: OnlineSong): void {
-  openDialog({
-    type: "findSong",
-    title: `Which song is “${song.title}”?`,
-    query: song.title,
-    run: (track) => api.linkOnlineSong(song.id, track),
-  });
-}
-
-export function OnlineRow({
-  song,
-  onRemove,
-  removeLabel,
-}: {
-  song: OnlineSong;
-  onRemove: () => void;
-  removeLabel: string;
-}) {
+function OnlineRow({ song }: { song: OnlineSong }) {
+  const playable = song.trackId ?? song.entryId;
   return (
     <>
-      {song.place !== null && <span className="online-place">{song.place}</span>}
       <Cover url={song.artworkUrl} name={song.title} />
       <span className="online-title">
         <strong title={song.title}>{song.title}</strong>
@@ -54,20 +38,30 @@ export function OnlineRow({
         </button>
       )}
       <SourceLink url={song.url} service={song.service} />
-      {song.trackId !== null ? (
+      {song.trackId === null && (
         <button
           type="button"
           className="button small"
-          onClick={() => player.play([song.trackId!], 0, { key: "online", label: "Online Links" })}
+          onClick={() => findOwnCopy(song.id, song.title)}
         >
-          Play my copy
-        </button>
-      ) : (
-        <button type="button" className="button small" onClick={() => findOnlineSong(song)}>
-          Find my copy
+          Use my own file
         </button>
       )}
-      <IconButton icon={Trash2} size={16} label={removeLabel} onClick={onRemove} />
+      {playable !== null && (
+        <button
+          type="button"
+          className="button small"
+          onClick={() => player.play([playable], 0, { key: "online", label: "Online songs" })}
+        >
+          {song.trackId === null ? "Play" : "Play my copy"}
+        </button>
+      )}
+      <IconButton
+        icon={Trash2}
+        size={16}
+        label="Remove from Audify"
+        onClick={() => void attempt(api.removeOnlineSongs([song.id]))}
+      />
     </>
   );
 }
@@ -76,10 +70,10 @@ export function OnlinePage({ tab, scroller }: { tab: "songs" | "artists"; scroll
   return (
     <>
       <header className="page-head">
-        <h1>Online links</h1>
+        <h1>Online songs</h1>
         <p>
-          Songs and artists you saved from other services. They have no audio here. When you add a
-          matching file to your library, Audify connects the two and fills it into your playlists.
+          Songs and artists you brought over from other services. Songs play here in the service’s
+          own player. When you add a matching file to your library, it takes over by itself.
         </p>
         <div className="tabs" role="tablist">
           {(["songs", "artists"] as const).map((id) => (
@@ -100,44 +94,88 @@ export function OnlinePage({ tab, scroller }: { tab: "songs" | "artists"; scroll
   );
 }
 
+const ORDERS: { label: string; compare?: (a: OnlineSong, b: OnlineSong) => number }[] = [
+  { label: "Recently added" },
+  { label: "Title", compare: (a, b) => a.title.localeCompare(b.title) },
+  {
+    label: "Artist",
+    compare: (a, b) =>
+      (a.artist ?? "\uffff").localeCompare(b.artist ?? "\uffff") || a.title.localeCompare(b.title),
+  },
+];
+
+function servicesOf(songs: OnlineSong[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const { service } of songs) counts[service] = (counts[service] ?? 0) + 1;
+  return counts;
+}
+
 function Songs({ scroller }: { scroller: Scroller }) {
   const { data, error } = useQuery("online", () => api.onlineSongs(), ["playlists", "tracks"]);
   const [filter, setFilter] = useState("");
   const [all, setAll] = useState(false);
+  const [order, setOrder] = useState(0);
+  const available = useMemo(() => data && servicesOf(data), [data]);
+  const service = usePicked("online", available);
   if (error) return <PageError message={error} />;
   if (!data) return <Loading />;
   if (data.length === 0) {
     return (
       <EmptyState
         icon={Globe}
-        title="No links yet"
+        title="No online songs yet"
         actions={
           <button type="button" className="button primary" onClick={() => navigate({ page: "import" })}>
             Import music
           </button>
         }
       >
-        Import a playlist or paste a link, and songs you don’t own yet are kept here.
+        Import a playlist or paste a link, and the songs are kept here.
       </EmptyState>
     );
   }
   const wanted = filter.trim().toLowerCase();
   const open = data.filter((s) => s.trackId === null);
-  const shown = (all ? data : open).filter((s) =>
-    `${s.title} ${s.artist ?? ""} ${s.album ?? ""} ${SERVICES[s.service] ?? ""}`.toLowerCase().includes(wanted),
+  const listed = all ? data : open;
+  const shown = listed.filter(
+    (s) =>
+      (!service || s.service === service) &&
+      `${s.title} ${s.artist ?? ""} ${s.album ?? ""} ${SERVICES[s.service] ?? ""}`.toLowerCase().includes(wanted),
   );
+  const { compare } = ORDERS[order];
+  if (compare) shown.sort(compare);
   return (
     <>
+      <ServiceTabs
+        place="online"
+        available={available!}
+        counts={servicesOf(listed)}
+        picked={service}
+      />
       <div className="toolbar">
         <span className="toolbar-note">
-          {open.length === 0 ? "You own all of them" : `${count(open.length, "song")} not on this PC`}
+          {open.length === 0
+            ? "You have your own file of every song"
+            : `${count(open.length, "song")} without a file of your own`}
         </span>
         <span className="spacer" />
         <label className="check">
           <input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} />
-          Show songs I own
+          Show songs I have a file of
         </label>
         <FilterField value={filter} onChange={setFilter} />
+        <select
+          className="select"
+          aria-label="Sort by"
+          value={order}
+          onChange={(event) => setOrder(Number(event.target.value))}
+        >
+          {ORDERS.map(({ label }, i) => (
+            <option key={label} value={i}>
+              {label}
+            </option>
+          ))}
+        </select>
       </div>
       {shown.length === 0 ? (
         <EmptyState icon={SearchCheck} title={wanted ? "No matches" : "Nothing is missing"} />
@@ -175,11 +213,7 @@ function VirtualRows({ songs, scroller }: { songs: OnlineSong[]; scroller: Scrol
             className="online-row"
             style={{ position: "absolute", transform: `translateY(${row.start - margin}px)` }}
           >
-            <OnlineRow
-              song={song}
-              removeLabel="Remove link"
-              onRemove={() => void attempt(api.removeOnlineSongs([song.id]))}
-            />
+            <OnlineRow song={song} />
           </div>
         );
       })}

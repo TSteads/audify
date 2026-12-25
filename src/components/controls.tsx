@@ -38,13 +38,24 @@ export function IconButton({
   );
 }
 
-export function LikeButton({ id, liked, size = 17 }: { id: number; liked: boolean; size?: number }) {
+export function LikeButton({
+  id,
+  liked,
+  size = 17,
+  disabled,
+}: {
+  id: number;
+  liked: boolean;
+  size?: number;
+  disabled?: boolean;
+}) {
   return (
     <IconButton
       icon={Heart}
       size={size}
       filled={liked}
       active={liked}
+      disabled={disabled}
       className="like-button"
       label={liked ? "Remove from Liked Songs" : "Add to Liked Songs"}
       onClick={(e) => {
@@ -80,6 +91,33 @@ export function PlayButton({
       disabled={disabled}
     >
       <Icon size={size * 0.42} fill="currentColor" strokeWidth={1.5} data-play={!playing || undefined} />
+    </button>
+  );
+}
+
+/** Covers the artwork of a song in a list. */
+export function CoverPlay({
+  playing,
+  title,
+  onClick,
+}: {
+  playing: boolean;
+  title: string;
+  onClick: () => void;
+}) {
+  const Icon = playing ? Pause : Play;
+  return (
+    <button
+      type="button"
+      className="cover-play"
+      aria-label={playing ? "Pause" : `Play ${title}`}
+      title={playing ? "Pause" : "Play"}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+    >
+      <Icon size={18} fill="currentColor" strokeWidth={1.5} />
     </button>
   );
 }

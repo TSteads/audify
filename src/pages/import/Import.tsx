@@ -1,72 +1,29 @@
-import {
-  AudioLines,
-  ChevronRight,
-  Cloud,
-  FileMusic,
-  FolderInput,
-  Link2,
-  type LucideIcon,
-  ScanSearch,
-  Trash2,
-} from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { FileMusic, FolderInput, Headphones, ScanSearch, Trash2 } from "lucide-react";
 
 import { IconButton } from "../../components/controls";
-import { api } from "../../lib/api";
 import { relativeDate } from "../../lib/format";
-import type { Account, ImportBatch } from "../../lib/types";
+import type { ImportBatch } from "../../lib/types";
 import { pickFiles, pickFolders } from "../../state/importing";
-import { isBusy, outcome, removeImport, review, SOURCES, useImports } from "../../state/imports";
+import { isBusy, outcome, removeImport, shareOf, SOURCES, useImports } from "../../state/imports";
 import { navigate } from "../../state/nav";
+import { importLinks, isReading, useOnline } from "../../state/online";
+import { ImportButtons, Method } from "./From";
+import { UploadMedia } from "./Upload";
 
-function Method({
-  icon: Icon,
-  title,
-  text,
-  badge,
-  onClick,
-}: {
-  icon: LucideIcon;
-  title: string;
-  text: string;
-  badge?: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" className="method" onClick={onClick}>
-      <span className="page-icon">
-        <Icon size={24} strokeWidth={1.8} />
-      </span>
-      <span>
-        <strong>{title}</strong>
-        <small>{text}</small>
-        {badge}
-      </span>
-      <ChevronRight size={18} aria-hidden />
-    </button>
-  );
-}
-
-function AccountBadge({ account }: { account: Account | undefined }) {
-  if (!account?.connected) return null;
-  return (
-    <em className="chip" data-tone="good">
-      Connected{account.user && ` as ${account.user}`}
-    </em>
-  );
-}
+/** The label's own page. New releases appear there first. */
+const NCS = "https://soundcloud.com/nocopyrightsounds/tracks";
 
 export function ImportPage() {
-  const accounts = useImports((s) => s.accounts);
   const batches = useImports((s) => s.batches);
-  const account = (service: string) => accounts.find((a) => a.service === service);
+  const ncsBusy = useOnline((s) => s.jobs.some((job) => job.list?.url === NCS && isReading(job)));
   return (
     <>
       <header className="page-head">
         <h1>Import music</h1>
-        <p>You see what was found before anything is added. Importing never changes your own files.</p>
+        <p>You choose what is added. Importing never changes your own files.</p>
       </header>
-      <LinkField />
+      <ImportButtons />
+      <UploadMedia />
       <div className="methods">
         <Method
           icon={FileMusic}
@@ -87,18 +44,10 @@ export function ImportPage() {
           onClick={() => navigate({ page: "importScan" })}
         />
         <Method
-          icon={AudioLines}
-          title={account("spotify")?.connected ? "Spotify" : "Connect Spotify"}
-          text="Rebuild your playlists with songs you own."
-          badge={<AccountBadge account={account("spotify")} />}
-          onClick={() => navigate({ page: "importService", service: "spotify" })}
-        />
-        <Method
-          icon={Cloud}
-          title={account("soundcloud")?.connected ? "SoundCloud" : "Connect SoundCloud"}
-          text="Bring over your playlists and likes."
-          badge={<AccountBadge account={account("soundcloud")} />}
-          onClick={() => navigate({ page: "importService", service: "soundcloud" })}
+          icon={Headphones}
+          title="NCS music"
+          text={ncsBusy ? "Reading the list…" : "All songs of NoCopyrightSounds as a playlist."}
+          onClick={() => void (ncsBusy || importLinks(NCS))}
         />
       </div>
       {batches.length > 0 && (
@@ -115,48 +64,6 @@ export function ImportPage() {
   );
 }
 
-function LinkField() {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  return (
-    <form
-      className="link-field"
-      onSubmit={(event) => {
-        event.preventDefault();
-        setBusy(true);
-        void review(api.importReadLinks(text)).then(() => setBusy(false));
-      }}
-    >
-      <label htmlFor="import-links">
-        <Link2 size={18} aria-hidden /> Import from URL
-      </label>
-      <div>
-        <textarea
-          id="import-links"
-          value={text}
-          rows={Math.min(6, Math.max(1, text.split("\n").length))}
-          placeholder="Paste a link to a song, album, playlist or MP3 file"
-          spellCheck={false}
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
-              event.preventDefault();
-              event.currentTarget.form!.requestSubmit();
-            }
-          }}
-        />
-        <button type="submit" className="button primary" disabled={busy || !text.trim()}>
-          Look up
-        </button>
-      </div>
-      <small>
-        Direct links to audio files and archive.org can be downloaded. YouTube, YouTube Music,
-        Spotify and SoundCloud do not allow that, so their songs are matched with files you own.
-      </small>
-    </form>
-  );
-}
-
 const STATES: Record<ImportBatch["state"], string> = {
   reading: "Reading…",
   review: "Ready to review",
@@ -166,6 +73,8 @@ const STATES: Record<ImportBatch["state"], string> = {
 
 function BatchRow({ batch }: { batch: ImportBatch }) {
   const open = () => navigate({ page: "importBatch", id: batch.id });
+  const steps = useImports((s) => s.steps[batch.id]);
+  const share = shareOf(steps);
   const summary = batch.state === "done" ? outcome(batch) || "Nothing imported" : STATES[batch.state];
   return (
     <li className="batch-row">
@@ -174,9 +83,14 @@ function BatchRow({ batch }: { batch: ImportBatch }) {
         <small>
           {SOURCES[batch.source] ?? batch.source} · {relativeDate(batch.createdAt)}
         </small>
+        {isBusy(batch) && (
+          <span className="progress" data-indeterminate={share === null || undefined}>
+            <span style={share === null ? undefined : { width: `${share * 100}%` }} />
+          </span>
+        )}
       </button>
       <span className="chip" data-tone={batch.counts.failed ? "bad" : isBusy(batch) ? "busy" : undefined}>
-        {summary}
+        {isBusy(batch) && share !== null ? `${Math.round(share * 100)}%` : summary}
       </span>
       <IconButton
         icon={Trash2}

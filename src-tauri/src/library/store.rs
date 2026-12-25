@@ -18,7 +18,7 @@ pub struct FileRecord {
     pub artwork_id: Option<String>,
 }
 
-fn artist_id(conn: &Connection, name: &str) -> Result<i64> {
+pub fn artist_id(conn: &Connection, name: &str) -> Result<i64> {
     let name = if name.trim().is_empty() { UNKNOWN_ARTIST } else { name.trim() };
     let key = fold(name);
     if let Some(id) = conn
@@ -179,13 +179,16 @@ pub fn set_missing(conn: &Connection, track_id: i64, missing: bool) -> Result<bo
 /// Removes albums, artists and artwork rows nothing refers to any more.
 /// Returns the ids of artwork files that can be deleted from the cache.
 pub fn prune(conn: &Connection) -> Result<Vec<String>> {
+    super::credits::ensure(conn)?;
     conn.execute(
         "DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM tracks WHERE album_id IS NOT NULL)",
         [],
     )?;
     conn.execute(
         "DELETE FROM artists WHERE id NOT IN (SELECT artist_id FROM tracks)
-            AND id NOT IN (SELECT artist_id FROM albums)",
+            AND id NOT IN (SELECT artist_id FROM albums)
+            AND id NOT IN (SELECT artist_id FROM credits)
+            AND id NOT IN (SELECT artist_id FROM album_credits)",
         [],
     )?;
     let mut stmt = conn.prepare_cached(

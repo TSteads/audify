@@ -1,6 +1,6 @@
 [package]
 name = "audify"
-version = "0.1.0"
+version = "0.2.0"
 description = "A local-first desktop music player for Windows"
 authors = ["Audify contributors"]
 license = "MIT"
@@ -43,6 +43,8 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 trash = "5.4"
 unicode-normalization = "0.1"
 walkdir = "3.1"
+# Reads the library file of iTunes.
+plist = "1"
 
 # Support
 log = "0.4"
@@ -57,7 +59,14 @@ base64 = "0.22"
 sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["gzip", "json", "native-tls"] }
 url = "2"
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+# The same version that Tauri uses.
+webview2-com = "0.39"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+    "Win32_Foundation", "Win32_Media_Audio", "Win32_Security_Cryptography", "Win32_System_Com",
+    "Win32_System_DataExchange", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Memory",
+    "Win32_System_Pipes", "Win32_System_Registry",
+] }
 
 [dev-dependencies]
 tempfile = "3"

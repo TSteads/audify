@@ -1,7 +1,8 @@
 //! The import manager. Whatever the source, an import goes the same way:
 //!
 //! 1. *Reading*: files or online lists are looked at, nothing is changed yet.
-//! 2. *Review*: the user sees what was found and picks.
+//! 2. *Review*: the user sees what was found and picks. Lists that were ticked
+//!    in an app or account skip this step.
 //! 3. *Running*: files are added, downloads fetched, online songs matched.
 //! 4. *Done*: the result stays in the history, and what failed can be retried.
 //!
@@ -9,8 +10,11 @@
 //! things up online and downloading each have a thread of their own, so a slow
 //! website never holds up anything else.
 
+pub mod lists;
+mod markup;
 pub mod matching;
 pub mod places;
+pub mod players;
 pub mod store;
 
 use std::collections::{HashMap, HashSet};
@@ -30,13 +34,20 @@ use crate::library::artwork::ArtworkStore;
 use crate::library::import::{self, Context, Existing, Outcome, Summary};
 use crate::library::is_audio_file;
 use crate::online::accounts::Accounts;
-use crate::online::{download, http, links, soundcloud, spotify, Access, Remote, Service};
+use crate::online::{
+    download, http, links, soundcloud, spotify, youtube, Access, Remote, RemoteList, Service,
+};
 use crate::settings::{DuplicateMode, SettingsStore};
 use matching::{Level, Library};
-use store::{Batch, Item, NewBatch, Options};
+use lists::SongList;
+use players::PlayerList;
+use store::{Batch, Destination, Item, NewBatch, Options};
 
 /// How often the interface hears about a running import.
 const PACE: Duration = Duration::from_millis(150);
+
+/// Links without a title have to be looked up one by one.
+const MOST_LOOKUPS: usize = 1000;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +55,14 @@ pub struct Update {
     pub batch: Batch,
     /// Only the items that changed.
     pub items: Vec<Item>,
+    /// How far the current step is. Not known while a list is still loading.
+    pub progress: Option<Steps>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Steps {
+    pub done: usize,
+    pub total: usize,
 }
 
 // Handed over once and never stored.
@@ -54,6 +73,9 @@ pub enum Notice {
     Songs,
     /// Playlists or online songs changed.
     Playlists,
+    /// Files took the place of songs that a service played: the entries that
+    /// are gone, and what they became.
+    Replaced(Vec<(i64, i64)>),
     /// This many saved online songs were found in the library.
     Found(usize),
 }
@@ -88,9 +110,20 @@ struct Reporter<'a> {
     batch: i64,
     changed: Vec<Item>,
     last: Instant,
+    steps: Option<Steps>,
 }
 
 impl Reporter<'_> {
+    fn expect(&mut self, total: usize) {
+        self.steps = Some(Steps { done: 0, total });
+        self.flush();
+    }
+    fn step(&mut self, item: &Item) {
+        if let Some(steps) = &mut self.steps {
+            steps.done += 1;
+        }
+        self.change(item);
+    }
     fn change(&mut self, item: &Item) {
         // While something downloads, only its latest state matters.
         if self.changed.last().is_some_and(|last| last.id == item.id) {
@@ -103,7 +136,7 @@ impl Reporter<'_> {
     }
     fn flush(&mut self) {
         self.last = Instant::now();
-        self.imports.announce(self.batch, std::mem::take(&mut self.changed));
+        self.imports.announce_steps(self.batch, std::mem::take(&mut self.changed), self.steps);
     }
 }
 
@@ -139,15 +172,19 @@ impl Imports {
     }
 
     fn announce(&self, batch: i64, items: Vec<Item>) {
+        self.announce_steps(batch, items, None);
+    }
+
+    fn announce_steps(&self, batch: i64, items: Vec<Item>, progress: Option<Steps>) {
         // The user may have removed the import from the list.
         let batch = store::batch(&self.db.lock(), batch);
         if let Ok(batch) = batch {
-            (self.notify)(Notice::Import(Update { batch, items }));
+            (self.notify)(Notice::Import(Update { batch, items, progress }));
         }
     }
 
     fn reporter(&self, batch: i64) -> Reporter<'_> {
-        Reporter { imports: self, batch, changed: vec![], last: Instant::now() }
+        Reporter { imports: self, batch, changed: vec![], last: Instant::now(), steps: None }
     }
 
     fn cancel_flag(&self, batch: i64) -> Arc<AtomicBool> {
@@ -185,11 +222,48 @@ impl Imports {
             Ok(()) if cancel.load(Ordering::Acquire) => Some("Stopped before everything was read".into()),
             Ok(()) => None,
         };
+        let complete = error.is_none();
         let saved = store::set_state(&self.db.lock(), batch, "review", error.as_deref());
         if let Err(error) = saved {
             log::error!("import {batch}: {error}");
         }
+        if complete {
+            match self.start_by_itself(batch) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(error) => log::error!("import {batch}: {error}"),
+            }
+        }
         self.announce(batch, vec![]);
+    }
+
+    /// Goes on without a review where the user has already chosen what to
+    /// import. Returns whether something was started.
+    fn start_by_itself(self: &Arc<Self>, batch: i64) -> Result<bool> {
+        let (items, options) = {
+            let conn = self.db.lock();
+            let current = store::batch(&conn, batch)?;
+            if !current.options.auto {
+                return Ok(false);
+            }
+            let mut options = current.options;
+            // The same list was imported before: bring its playlist up to date.
+            if let (Destination::New { .. }, Some(id)) = (&options.playlist, current.earlier_playlist_id) {
+                options.playlist = Destination::Existing { id };
+            }
+            let items: Vec<i64> = store::items(&conn, batch)?
+                .iter()
+                .filter(|i| i.status == "ready")
+                .map(|i| i.id)
+                .collect();
+            if items.is_empty() {
+                store::set_state(&conn, batch, "done", None)?;
+                return Ok(false);
+            }
+            (items, options)
+        };
+        self.start(batch, &items, options)?;
+        Ok(true)
     }
 
     // ---- Files -----------------------------------------------------------
@@ -228,18 +302,58 @@ impl Imports {
             skip_duplicates: settings.duplicates != DuplicateMode::Off,
             watch: source == "folder",
             roots: paths.iter().map(|p| import::display_path(p)).collect(),
-            playlist: playlist
-                .map_or(store::Destination::None, |id| store::Destination::Existing { id }),
+            playlist: playlist.map_or(Destination::None, |id| Destination::Existing { id }),
             ..Default::default()
         };
+        self.read_paths(source, &name, None, options, paths, shortest)
+    }
+
+    /// Imports what the user ticked in another player, each list by itself.
+    pub fn read_player(
+        self: &Arc<Self>,
+        player: players::Player,
+        lists: Vec<PlayerList>,
+        copy: bool,
+    ) -> Result<Vec<i64>> {
+        if lists.is_empty() {
+            return Err(Error::msg("Please pick at least one list"));
+        }
+        let mut batches = Vec::new();
+        for list in lists {
+            let origin = format!("{}:{}:{}", player.key(), list.kind, list.id);
+            let options = Options {
+                copy,
+                like: list.kind == "liked",
+                auto: true,
+                playlist: match list.kind {
+                    "playlist" | "liked" => Destination::New { name: list.name.clone() },
+                    _ => Destination::None,
+                },
+                ..Default::default()
+            };
+            batches.push(self.read_paths("app", &list.name, Some(&origin), options, list.files, 0.0)?);
+        }
+        Ok(batches)
+    }
+
+    fn read_paths(
+        self: &Arc<Self>,
+        source: &str,
+        name: &str,
+        origin: Option<&str>,
+        options: Options,
+        paths: Vec<PathBuf>,
+        shortest: f64,
+    ) -> Result<i64> {
+        let scan = source == "scan";
         let batch = store::create_batch(
             &self.db.lock(),
             &NewBatch {
                 source,
-                name: &name,
+                name,
                 url: None,
                 artwork_url: None,
-                origin: None,
+                origin,
                 state: "reading",
                 options,
             },
@@ -296,6 +410,7 @@ impl Imports {
 
         let context = self.context();
         let mut reporter = self.reporter(batch);
+        reporter.expect(refused.len() + files.len());
         let mut position = 0;
         for (path, reason) in refused {
             let mut item = file_item(batch, position, path);
@@ -303,7 +418,7 @@ impl Imports {
             item.note = Some(reason.into());
             position += 1;
             store::add_item(&self.db.lock(), &mut item)?;
-            reporter.change(&item);
+            reporter.step(&item);
         }
         let mode = match context.settings.duplicates {
             DuplicateMode::Off => DuplicateMode::Exact,
@@ -349,7 +464,7 @@ impl Imports {
                 }
             }
             store::add_item(&self.db.lock(), &mut item)?;
-            reporter.change(&item);
+            reporter.step(&item);
             Ok(())
         })?;
         reporter.flush();
@@ -406,13 +521,14 @@ impl Imports {
             [batch],
             |r| r.get(0),
         )?;
+        let alone = found.len() == 1 && position == 0;
         for link in found {
             if stop() {
                 return Ok(());
             }
             match links::look_up(&self.accounts, link, &stop) {
                 Ok(result) => {
-                    if let (Some(list), 1) = (&result.list, found.len()) {
+                    if let (Some(list), true) = (&result.list, alone) {
                         let service = result.items.first().map_or("web", |i| i.service);
                         let origin = format!("{service}:{}:{}", list.kind, list.id);
                         self.db.lock().execute(
@@ -420,7 +536,7 @@ impl Imports {
                                     artwork_url = ?, origin = ? WHERE id = ?",
                             rusqlite::params![list.name, list.url, list.artwork_url, origin, batch],
                         )?;
-                    } else if let ([item], 1) = (result.items.as_slice(), found.len()) {
+                    } else if let ([item], true) = (result.items.as_slice(), alone) {
                         self.db.lock().execute(
                             "UPDATE import_batches SET name = ? WHERE id = ?",
                             rusqlite::params![item.title, batch],
@@ -457,13 +573,14 @@ impl Imports {
     pub fn read_list(
         self: &Arc<Self>,
         service: Service,
-        list: crate::online::RemoteList,
+        list: RemoteList,
     ) -> Result<i64> {
         if !self.accounts.is_connected(service) {
             return Err(Error::msg(format!("Please connect {} first", service.name())));
         }
         let name = match list.kind.as_str() {
-            "liked" | "artists" => format!("{} ({})", list.name, service.name()),
+            "liked" => format!("Liked Songs ({})", service.name()),
+            "artists" => format!("{} ({})", list.name, service.name()),
             _ => list.name.clone(),
         };
         let batch = store::create_batch(
@@ -475,7 +592,7 @@ impl Imports {
                 artwork_url: list.artwork_url.as_deref(),
                 origin: Some(&format!("{}:{}:{}", service.key(), list.kind, list.id)),
                 state: "reading",
-                options: Options::default(),
+                options: list_options(&list.kind, &name),
             },
         )?;
         self.announce(batch, vec![]);
@@ -486,7 +603,8 @@ impl Imports {
                 let library = Library::load(&imports.db.lock())?;
                 let mut reporter = imports.reporter(batch);
                 let (mut position, mut problem) = (0, None);
-                let mut found = |remote: Remote, _total: usize| {
+                let mut found = |remote: Remote, total: usize| {
+                    reporter.steps = (total > 0).then_some(Steps { done: position as usize + 1, total });
                     match imports.add_remote(batch, position, remote, &library) {
                         Ok(item) => reporter.change(&item),
                         Err(error) => problem = Some(error),
@@ -499,6 +617,7 @@ impl Imports {
                     Service::Soundcloud => {
                         soundcloud::read(accounts, &list.kind, &list.id, &stop, &mut found)
                     }
+                    Service::Youtube => youtube::read(accounts, &list.kind, &list.id, &stop, &mut found),
                 }?;
                 reporter.flush();
                 problem.map_or(Ok(()), Err)
@@ -507,12 +626,129 @@ impl Imports {
         Ok(batch)
     }
 
+    /// Imports a list that was copied from a page or an app, or that comes from
+    /// the user's own copy of their data.
+    pub fn read_songs(self: &Arc<Self>, list: SongList) -> Result<i64> {
+        let service = Service::ALL
+            .into_iter()
+            .find(|s| s.key() == list.service)
+            .ok_or_else(|| Error::msg("Unknown service"))?;
+        let mut songs = list.songs;
+        songs.retain(|s| lists::song_identity(&s.url).is_some_and(|(of, ..)| of == service.key()));
+        if songs.is_empty() {
+            return Err(Error::msg("There are no songs in this list"));
+        }
+        let unknown = songs.iter().filter(|s| s.title.is_none()).count();
+        if unknown > MOST_LOOKUPS {
+            return Err(Error::msg(format!(
+                "These are {unknown} links without titles. Please copy no more than {MOST_LOOKUPS} at once.",
+            )));
+        }
+        if service == Service::Soundcloud {
+            for song in &mut songs {
+                if let Some(title) = song.title.take() {
+                    let (title, artist) = links::split_upload_title(&title, song.artist.as_deref());
+                    (song.title, song.artist) = (Some(title), artist);
+                }
+            }
+        }
+        let kind = if list.kind == "liked" { "liked" } else { "playlist" };
+        let name = match (kind, list.name.trim()) {
+            ("liked", _) => format!("Liked Songs ({})", service.name()),
+            (_, "") => return Err(Error::msg("Please give the playlist a name")),
+            (_, name) => name.chars().take(200).collect(),
+        };
+        // Without an id, the name says which list it is.
+        let id = if list.id.is_empty() { format!("copied:{name}") } else { list.id };
+        let batch = store::create_batch(
+            &self.db.lock(),
+            &NewBatch {
+                source: service.key(),
+                name: &name,
+                url: list.url.filter(|u| links::service(u) == Some(service.key())).as_deref(),
+                artwork_url: None,
+                origin: Some(&format!("{}:{kind}:{id}", service.key())),
+                state: "reading",
+                options: list_options(kind, &name),
+            },
+        )?;
+        self.announce(batch, vec![]);
+        let this = self.clone();
+        let _ = self.lookups.send(Box::new(move || {
+            this.reading(batch, |imports, cancel| imports.look_up_songs(batch, service, songs, cancel));
+        }));
+        Ok(batch)
+    }
+
+    fn look_up_songs(
+        &self,
+        batch: i64,
+        service: Service,
+        songs: Vec<lists::Song>,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let stop = || cancel.load(Ordering::Acquire);
+        let library = Library::load(&self.db.lock())?;
+        let mut reporter = self.reporter(batch);
+        reporter.expect(songs.len());
+        for (position, song) in songs.into_iter().enumerate() {
+            if stop() {
+                return Ok(());
+            }
+            let Some((_, id, url)) = lists::song_identity(&song.url) else { continue };
+            let remote = match song.title {
+                Some(title) => Ok(Remote {
+                    service: service.key(),
+                    id,
+                    title,
+                    artist: song.artist,
+                    album: song.album,
+                    duration: song.duration,
+                    artwork_url: song.artwork_url.filter(|u| u.starts_with("https://")),
+                    url: url.clone(),
+                    ..Default::default()
+                }),
+                None => links::look_up(&self.accounts, &url, &stop).and_then(|mut found| {
+                    found.items.pop().ok_or_else(|| Error::msg("Nothing was found behind this link"))
+                }),
+            };
+            let position = position as i64;
+            let item = match remote {
+                Ok(remote) => self.add_remote(batch, position, remote, &library)?,
+                Err(error) => {
+                    let mut item = Item {
+                        batch_id: batch,
+                        position,
+                        kind: "link".into(),
+                        status: "failed".into(),
+                        title: url.clone(),
+                        url: Some(url),
+                        note: Some(error.to_string()),
+                        ..Default::default()
+                    };
+                    store::add_item(&self.db.lock(), &mut item)?;
+                    item
+                }
+            };
+            reporter.step(&item);
+        }
+        reporter.flush();
+        Ok(())
+    }
+
     fn add_remote(&self, batch: i64, position: i64, remote: Remote, library: &Library) -> Result<Item> {
         let artwork_id = remote.artwork.as_ref().and_then(|data| {
             self.artwork.store(&self.db, data, self.settings.get().artwork_size).ok()
         });
         let found = (!remote.is_artist)
-            .then(|| library.find(&remote.title, remote.artist.as_deref(), remote.duration))
+            .then(|| {
+                library.find_online(
+                    remote.service,
+                    &remote.title,
+                    remote.artist.as_deref(),
+                    remote.duration,
+                )
+            })
             .flatten();
         let mut item = Item {
             batch_id: batch,
@@ -651,7 +887,14 @@ impl Imports {
     fn run(&self, batch: i64, items: Vec<Item>, options: &Options, cancel: &AtomicBool) {
         let result = self.import_items(batch, items, options, cancel);
         self.cancels.lock().remove(&batch);
-        let result = result.and_then(|()| store::fill_playlist(&mut self.db.lock(), batch));
+        let result = result.and_then(|()| {
+            let mut conn = self.db.lock();
+            if options.like {
+                let current = store::batch(&conn, batch)?;
+                store::like_imported(&mut conn, &current)?;
+            }
+            store::fill_playlist(&mut conn, batch)
+        });
         let error = match result {
             Err(error) => {
                 log::error!("import {batch} stopped: {error}");
@@ -689,6 +932,7 @@ impl Imports {
             (true, mode) => mode,
         };
         let mut reporter = self.reporter(batch);
+        reporter.expect(items.len());
         let (files, others): (Vec<Item>, Vec<Item>) = items.into_iter().partition(|i| i.kind == "file");
         if !files.is_empty() {
             self.import_files(&context, files, options, cancel, &mut reporter)?;
@@ -720,7 +964,7 @@ impl Imports {
                 self.save_link(&mut item)?;
             }
             store::set_status(&self.db.lock(), &item)?;
-            reporter.change(&item);
+            reporter.step(&item);
         }
         reporter.flush();
         Ok(())
@@ -757,7 +1001,7 @@ impl Imports {
             let item = &mut items[index];
             settle(item, outcome);
             store::set_status(&self.db.lock(), item)?;
-            reporter.change(item);
+            reporter.step(item);
             // Let songs show up while a large import is still running.
             if announced.elapsed() > Duration::from_secs(3) {
                 announced = Instant::now();
@@ -812,9 +1056,10 @@ impl Imports {
         Ok(())
     }
 
-    /// Online songs become the song they were matched with, or stay a link.
+    /// Online songs become the song they were matched with, or one that the
+    /// service plays.
     fn save_link(&self, item: &mut Item) -> Result<()> {
-        let conn = self.db.lock();
+        let mut conn = self.db.lock();
         if item.kind == "artist" {
             store::save_online_artist(&conn, item)?;
             item.status = "linked".into();
@@ -823,19 +1068,88 @@ impl Imports {
         // Uncertain matches only count once the user has confirmed them.
         let sure = item.match_level.as_deref().is_some_and(|l| l == "good" || l == "chosen");
         item.track_id = item.match_id.filter(|_| sure);
-        store::save_online_song(&conn, item, item.track_id)?;
-        item.status = if item.track_id.is_some() { "matched" } else { "linked" }.into();
+        let song = store::save_online_song(&conn, item, item.track_id)?;
+        let Some(track) = item.track_id else {
+            item.track_id = Some(store::entry(&conn, song)?);
+            item.status = "linked".into();
+            return Ok(());
+        };
+        // Other playlists may have the song from the service.
+        let replaced = store::link_song(&mut conn, song, track)?;
+        drop(conn);
+        self.replaced(replaced);
+        item.status = "matched".into();
         Ok(())
     }
 
-    /// Fills gaps in playlists with songs that were added since.
+    fn replaced(&self, entries: impl IntoIterator<Item = (i64, i64)>) {
+        let entries: Vec<_> = entries.into_iter().collect();
+        if !entries.is_empty() {
+            (self.notify)(Notice::Replaced(entries));
+        }
+    }
+
+    /// Files that were added since take the place of what services played.
     pub fn match_saved(&self) {
         let found = store::match_saved(&mut self.db.lock());
         match found {
-            Ok(0) => {}
-            Ok(found) => (self.notify)(Notice::Found(found)),
+            Ok(found) if found.is_empty() => {}
+            Ok(found) => {
+                let count = found.len();
+                self.replaced(found);
+                (self.notify)(Notice::Found(count));
+            }
             Err(error) => log::error!("matching saved songs: {error}"),
         }
+    }
+
+    /// The user says which song in the library an online song is.
+    pub fn link(&self, song: i64, track: i64) -> Result<()> {
+        let replaced = store::link_song(&mut self.db.lock(), song, track)?;
+        self.replaced(replaced);
+        (self.notify)(Notice::Songs);
+        Ok(())
+    }
+
+    /// The user says which song in the library an item is, or that the
+    /// suggested one is wrong. This also works after the import.
+    pub fn set_match(&self, item: i64, track: Option<i64>) -> Result<Item> {
+        let (item, replaced) = {
+            let mut conn = self.db.lock();
+            let current = store::set_match(&conn, item, track)?;
+            match track {
+                Some(track) if current.status == "linked" => {
+                    let replaced = store::settle_link(&mut conn, &current, track)?;
+                    (store::get_item(&conn, item)?, replaced)
+                }
+                _ => return Ok(current),
+            }
+        };
+        self.replaced(replaced);
+        (self.notify)(Notice::Songs);
+        self.announce(item.batch_id, vec![]);
+        Ok(item)
+    }
+
+    /// Confirms every match the user was asked to check.
+    pub fn accept_matches(&self, batch: i64) -> Result<Vec<Item>> {
+        let mut conn = self.db.lock();
+        let mut replaced = Vec::new();
+        for item in store::items(&conn, batch)? {
+            let (Some(track), Some("check")) = (item.match_id, item.match_level.as_deref()) else {
+                continue;
+            };
+            let item = store::set_match(&conn, item.id, Some(track))?;
+            if item.status == "linked" {
+                replaced.extend(store::settle_link(&mut conn, &item, track)?);
+            }
+        }
+        let items = store::items(&conn, batch)?;
+        drop(conn);
+        self.replaced(replaced);
+        (self.notify)(Notice::Songs);
+        self.announce(batch, vec![]);
+        Ok(items)
     }
 
     pub fn playlists_changed(&self) {
@@ -872,6 +1186,19 @@ impl Imports {
         };
         self.announce(batch, vec![]);
         Ok(Some(batch))
+    }
+}
+
+/// How a ticked list is imported: as a playlist, and likes are liked as well.
+fn list_options(kind: &str, name: &str) -> Options {
+    Options {
+        auto: true,
+        like: kind == "liked",
+        playlist: match kind {
+            "artists" => Destination::None,
+            _ => Destination::New { name: name.into() },
+        },
+        ..Default::default()
     }
 }
 

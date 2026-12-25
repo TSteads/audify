@@ -13,6 +13,7 @@
     "windows": [
       {
         "label": "main",
+        "create": false,
         "title": "Audify",
         "width": 1280,
         "height": 820,
@@ -28,9 +29,10 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "img-src": "'self' asset: http://asset.localhost data: https://*.scdn.co https://*.spotifycdn.com https://*.sndcdn.com https://i.ytimg.com https://archive.org https://*.archive.org",
+        "img-src": "'self' asset: http://asset.localhost data: https://*.scdn.co https://*.spotifycdn.com https://*.sndcdn.com https://i.ytimg.com https://yt3.ggpht.com https://*.googleusercontent.com https://archive.org https://*.archive.org",
         "style-src": "'self' 'unsafe-inline'",
         "font-src": "'self'",
+        "frame-src": "https://app.audify.desktop",
         "connect-src": "'self' ipc: http://ipc.localhost https://api.github.com"
       },
       "assetProtocol": { "enable": true, "scope": [] }

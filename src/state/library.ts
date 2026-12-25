@@ -42,6 +42,16 @@ async function loadOrganisation(): Promise<void> {
   if (request === organisationRequest) useLibrary.setState({ playlists, folders });
 }
 
+/** How many playlists come from each music service. */
+export function playlistServices(playlists: Playlist[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const { service } of playlists) {
+    const key = service ?? "files";
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+  return counts;
+}
+
 export function usePlaylist(id: number): Playlist | undefined {
   return useLibrary((s) => s.playlists.find((p) => p.id === id));
 }

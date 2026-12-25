@@ -3,7 +3,7 @@ import { Disc3, Folder, Heart, ListMusic, type LucideIcon, Music2, Tag, UserRoun
 import { useState } from "react";
 
 import type { Playlist } from "../lib/types";
-import { useSettingsStore } from "../state/settings";
+import { useSetting, useSettingsStore } from "../state/settings";
 
 type Fallback = "song" | "album" | "artist" | "playlist" | "genre" | "folder" | "liked";
 
@@ -25,6 +25,7 @@ function hue(name: string): number {
 }
 
 interface Props {
+  /** A picture of the library, or the address of a cover on the web. */
   id: string | null | undefined;
   name: string;
   kind: Fallback;
@@ -37,14 +38,17 @@ interface Props {
 export function Artwork({ id, name, kind, size = "small", round, className = "" }: Props) {
   const dir = useSettingsStore((s) => s.info.artworkDir);
   const [failed, setFailed] = useState<string | null>(null);
+  const online = useSetting("onlineCovers") === "on";
+  const web = id?.startsWith("https://") ?? false;
   const classes = `artwork ${round ? "round" : ""} ${className}`;
 
-  if (id && failed !== id) {
+  if (id && failed !== id && (online || !web)) {
     const file = `${dir}\\${id}${size === "small" ? "_s" : ""}.jpg`;
     return (
       <div className={classes}>
         <img
-          src={convertFileSrc(file)}
+          src={web ? id : convertFileSrc(file)}
+          referrerPolicy={web ? "no-referrer" : undefined}
           alt=""
           loading="lazy"
           decoding="async"

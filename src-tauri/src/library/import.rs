@@ -433,7 +433,7 @@ pub fn find_existing(
         let artist = fold(record.meta.artist.as_deref().unwrap_or(super::UNKNOWN_ARTIST));
         let mut stmt = conn.prepare_cached(
             "SELECT t.id, t.title, ar.name FROM tracks t JOIN artists ar ON ar.id = t.artist_id
-             WHERE ar.key = ? AND ABS(t.duration - ?) < 2.0",
+             WHERE ar.key = ? AND ABS(t.duration - ?) < 2.0 AND t.online_id IS NULL",
         )?;
         let rows = stmt.query_map(params![artist, record.meta.duration], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
@@ -577,7 +577,10 @@ fn rescan(
     let known: Vec<(i64, String, bool, i64, i64, bool)> = {
         let conn = ctx.db.lock();
         let mut stmt = conn
-            .prepare("SELECT id, path, managed, file_size, modified_at, missing FROM tracks")?;
+            .prepare(
+                "SELECT id, path, managed, file_size, modified_at, missing FROM tracks
+                 WHERE online_id IS NULL",
+            )?;
         let rows = stmt.query_map([], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?))
         })?;
@@ -739,7 +742,7 @@ mod tests {
             self.run(Job::Import { paths: vec![self.music()], copy, playlist: None, watch })
         }
         fn count(&self) -> usize {
-            queries::track_ids(&self.ctx.db.lock(), &TrackSource::All, None, None).unwrap().ids.len()
+            queries::track_ids(&self.ctx.db.lock(), &TrackSource::All, None, None, None).unwrap().ids.len()
         }
     }
 
@@ -776,7 +779,7 @@ mod tests {
         let scan = f.run(Job::Rescan { requested: true });
         assert_eq!((scan.added, scan.relinked, scan.newly_missing), (1, 1, 1));
         assert_eq!(f.count(), 3);
-        let missing = queries::track_ids(&f.ctx.db.lock(), &TrackSource::Missing, None, None).unwrap();
+        let missing = queries::track_ids(&f.ctx.db.lock(), &TrackSource::Missing, None, None, None).unwrap();
         assert_eq!(missing.ids.len(), 1);
 
         let quiet = f.run(Job::Rescan { requested: true });
@@ -786,7 +789,7 @@ mod tests {
         let back = f.run(Job::Rescan { requested: true });
         assert_eq!((back.added, back.newly_missing), (0, 0));
         assert_eq!(f.count(), 3);
-        let missing = queries::track_ids(&f.ctx.db.lock(), &TrackSource::Missing, None, None).unwrap();
+        let missing = queries::track_ids(&f.ctx.db.lock(), &TrackSource::Missing, None, None, None).unwrap();
         assert!(missing.ids.is_empty());
         assert_eq!(music_folders(&f.ctx.db.lock()).unwrap()[0].track_count, 3);
     }

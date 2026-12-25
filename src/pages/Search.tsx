@@ -53,7 +53,7 @@ export function SearchPage({ query, scroller }: { query: string; scroller: Scrol
 /** Before anything is typed: a way in through genres. */
 function Browse({ scroller }: { scroller: Scroller }) {
   const stats = useQuery("stats", api.stats, ["tracks"]);
-  const genres = useQuery("genres", api.genres, ["tracks"]);
+  const genres = useQuery("genres", () => api.genres(), ["tracks"]);
   if (!stats.data || !genres.data) return <Loading />;
   if (stats.data.tracks === 0) return <EmptyLibrary />;
   if (genres.data.length === 0) {

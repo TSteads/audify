@@ -1,6 +1,7 @@
 /** Context menus for songs, albums, playlists and folders. */
 import {
   Disc3,
+  ExternalLink,
   FilePenLine,
   FolderInput,
   FolderOpen,
@@ -21,17 +22,21 @@ import {
   Shuffle,
   Trash2,
   UserRound,
+  UserRoundCheck,
+  Users,
 } from "lucide-react";
 
 import { api } from "../lib/api";
 import { count } from "../lib/format";
 import type { Album, Folder, Playlist, Track, TrackSource } from "../lib/types";
 import { AUDIO_EXTENSIONS, pickImage } from "../state/importing";
+import { SERVICES } from "../state/imports";
 import { trackCache, useLibrary } from "../state/library";
 import { leave, navigate, routeKey } from "../state/nav";
 import { player } from "../state/player";
 import { attempt, type MenuItem, openDialog, toast, toastError } from "../state/ui";
 import { open } from "@tauri-apps/plugin-dialog";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 const icon = 16;
 const separator: MenuItem = { type: "separator" };
@@ -91,7 +96,7 @@ export async function addToPlaylist(playlist: Playlist, ids: number[]): Promise<
   }
 }
 
-function playlistChoices(ids: () => Promise<number[]>, suggestion = ""): MenuItem[] {
+export function playlistChoices(ids: () => Promise<number[]>, suggestion = ""): MenuItem[] {
   const { playlists } = useLibrary.getState();
   return [
     {
@@ -132,6 +137,16 @@ export function removeFromLibrary(tracks: Track[]): void {
   });
 }
 
+/** Lets the user say which song in the library an online song is. */
+export function findOwnCopy(onlineId: number, title: string): void {
+  openDialog({
+    type: "findSong",
+    title: `Which song is “${title}”?`,
+    query: title,
+    run: (track) => api.linkOnlineSong(onlineId, track),
+  });
+}
+
 export async function locateFile(track: Track): Promise<void> {
   try {
     const path = await open({
@@ -149,6 +164,37 @@ export async function locateFile(track: Track): Promise<void> {
 export interface SongMenuOptions {
   /** Set inside a playlist, to offer removal from it. */
   playlist?: { id: number; entries: number[] };
+}
+
+function artistItem(track: Track): MenuItem {
+  const { artistId, artists } = track;
+  const label = "Go to artist";
+  if (artists.length < 2) {
+    const id = artists[0]?.id ?? artistId;
+    return { label, icon: <UserRound size={icon} />, run: () => navigate({ page: "artist", id }) };
+  }
+  return {
+    label,
+    icon: <Users size={icon} />,
+    children: [
+      ...artists.map(({ id, name }) => ({
+        label: name,
+        icon: <UserRound size={icon} />,
+        run: () => navigate({ page: "artist", id }),
+      })),
+      // Names such as “Simon & Garfunkel” are one act.
+      ...(artists.filter((a) => track.artist.includes(a.name)).length > 1
+        ? [
+            separator,
+            {
+              label: `“${track.artist}” is one artist`,
+              icon: <UserRoundCheck size={icon} />,
+              run: () => void attempt(api.splitArtist(artistId, false)),
+            },
+          ]
+        : []),
+    ],
+  };
 }
 
 export async function songMenu(ids: number[], options: SongMenuOptions = {}): Promise<MenuItem[]> {
@@ -176,11 +222,7 @@ export async function songMenu(ids: number[], options: SongMenuOptions = {}): Pr
     separator,
     ...(single
       ? ([
-          {
-            label: "Go to artist",
-            icon: <UserRound size={icon} />,
-            run: () => navigate({ page: "artist", id: single.artistId }),
-          },
+          artistItem(single),
           {
             label: "Go to album",
             icon: <Disc3 size={icon} />,
@@ -197,6 +239,19 @@ export async function songMenu(ids: number[], options: SongMenuOptions = {}): Pr
     },
     ...(single?.missing
       ? [{ label: "Find missing file…", icon: <Search size={icon} />, run: () => void locateFile(single) }]
+      : single?.service
+        ? [
+            {
+              label: `Open on ${SERVICES[single.service]}`,
+              icon: <ExternalLink size={icon} />,
+              run: () => void attempt(openUrl(single.url!)),
+            },
+            {
+              label: "Use my own file…",
+              icon: <Search size={icon} />,
+              run: () => findOwnCopy(single.onlineId!, single.title),
+            },
+          ]
       : single
         ? [
             {
@@ -229,11 +284,12 @@ export async function songMenu(ids: number[], options: SongMenuOptions = {}): Pr
 
 const idsOf = (source: TrackSource) => api.trackIds(source).then((result) => result.ids);
 
-export async function playSource(source: TrackSource, key: string, label: string, shuffle?: boolean) {
+/** Keeps shuffle as it is, unless asked to turn it on. */
+export async function playSource(source: TrackSource, key: string, label: string, shuffle?: true) {
   try {
     const ids = await idsOf(source);
     if (ids.length === 0) return toast("There are no songs here yet");
-    player.play(ids, shuffle ? undefined : 0, { key, label }, shuffle);
+    player.play(ids, undefined, { key, label }, shuffle);
   } catch (error) {
     toastError(error);
   }
@@ -243,7 +299,7 @@ function playbackItems(source: TrackSource, key: string, label: string): MenuIte
   const enqueue = (first: boolean) => () =>
     void idsOf(source).then((ids) => ids.length && player.enqueue(ids, first), toastError);
   return [
-    { label: "Play", icon: <Play size={icon} />, run: () => void playSource(source, key, label, false) },
+    { label: "Play", icon: <Play size={icon} />, run: () => void playSource(source, key, label) },
     { label: "Shuffle", icon: <Shuffle size={icon} />, run: () => void playSource(source, key, label, true) },
     { label: "Play next", icon: <ListStart size={icon} />, run: enqueue(true) },
     { label: "Add to queue", icon: <ListEnd size={icon} />, run: enqueue(false) },

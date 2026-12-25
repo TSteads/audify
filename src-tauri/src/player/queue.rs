@@ -99,6 +99,13 @@ impl Queue {
         }
     }
 
+    /// Another song takes the place of one, wherever it is queued.
+    pub fn substitute(&mut self, old: i64, new: i64) {
+        for item in self.items.iter_mut().filter(|i| i.track_id == old) {
+            item.track_id = new;
+        }
+    }
+
     pub fn position(&self, uid: Uid) -> Option<usize> {
         self.items.iter().position(|i| i.uid == uid)
     }

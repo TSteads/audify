@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { IconButton } from "../../components/controls";
-import { ACTIONS, comboFromEvent, comboLabel, usableGlobally } from "../../lib/shortcuts";
+import { ACTION_GROUPS, ACTIONS, comboFromEvent, comboLabel, usableGlobally } from "../../lib/shortcuts";
 import type { Shortcut } from "../../lib/types";
 import { updateSettings, useSetting } from "../../state/settings";
 import { openDialog } from "../../state/ui";
@@ -41,7 +41,7 @@ export function Keyboard() {
       if (!combo) return;
       if (RESERVED.includes(combo)) return setMessage(`${comboLabel(combo)} is already used by the app.`);
       if (recording.scope === "global" && !usableGlobally(combo)) {
-        return setMessage("Shortcuts for everywhere need Ctrl or Alt, so they don’t get in the way of typing.");
+        return setMessage("Shortcuts for other windows need Ctrl or Alt, so they don’t get in the way of typing.");
       }
       save(recording.action, recording.scope, combo);
       setRecording(null);
@@ -68,7 +68,7 @@ export function Keyboard() {
           className="shortcut"
           data-recording={active || undefined}
           data-empty={!combo || undefined}
-          aria-label={`${label}, ${scope === "app" ? "in Audify" : "everywhere"}: ${combo ? comboLabel(combo) : "not set"}`}
+          aria-label={`${label}, ${scope === "app" ? "in Audify" : "in other windows"}: ${combo ? comboLabel(combo) : "not set"}`}
           onClick={() => {
             setMessage(null);
             setRecording({ action, scope });
@@ -86,25 +86,41 @@ export function Keyboard() {
   return (
     <section className="setting-group">
       <p className="settings-summary">
-        Select a shortcut and press the new keys. Media keys on your keyboard always work.
+        In Audify, the shortcuts are those of Spotify. While you type or play in another window, only
+        the ones on the right work, so nothing happens by accident. Select a shortcut to change it.
+        Media keys on your keyboard always work.
       </p>
       <p className="shortcut-message" role="status">
         {message}
       </p>
-      <div className="setting-rows shortcuts">
-        <div className="shortcut-row shortcut-heads">
-          <span>Action</span>
-          <span>In Audify</span>
-          <span>Everywhere in Windows</span>
-        </div>
-        {ACTIONS.map(({ id, label }) => (
-          <div key={id} className="shortcut-row">
-            <span>{label}</span>
-            {cell(id, "app")}
-            {cell(id, "global")}
+      {ACTION_GROUPS.map(({ title, actions }) => (
+        <div key={title} className="setting-rows shortcuts">
+          <div className="shortcut-row shortcut-heads">
+            <h2>{title}</h2>
+            <span>In Audify</span>
+            <span>In other windows</span>
           </div>
-        ))}
-      </div>
+          {actions.map(({ id, label }) => (
+            <div key={id} className="shortcut-row">
+              <span>{label}</span>
+              {cell(id, "app")}
+              {cell(id, "global")}
+            </div>
+          ))}
+        </div>
+      ))}
+      <div className="button-row">
+      <button
+        type="button"
+        className="button"
+        onClick={() => {
+          setMessage("All shortcuts are back to how they were at first.");
+          // Audify fills in the usual ones for everything that is left out.
+          updateSettings({ shortcuts: {} });
+        }}
+      >
+        Usual shortcuts
+      </button>
       <button
         type="button"
         className="button"
@@ -120,6 +136,7 @@ export function Keyboard() {
       >
         Restore all settings to default
       </button>
+      </div>
     </section>
   );
 }

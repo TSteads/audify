@@ -42,7 +42,7 @@
 }
 
 .method small,
-.link-field small,
+.upload > small,
 .setup small {
   color: var(--dim);
   font-size: 13px;
@@ -81,40 +81,93 @@
   color: var(--danger);
 }
 
-.link-field {
+.upload {
   display: grid;
-  gap: 10px;
+  gap: 16px;
   margin-bottom: 12px;
-  padding: 18px;
+  padding: 20px;
   border-radius: 12px;
   background: var(--raised);
 }
 
-.link-field label {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  font-size: 15.5px;
-  font-weight: 680;
+.upload h2 {
+  margin: 0;
+  font-size: 18px;
 }
 
-.link-field label svg {
+.upload-sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+  gap: 8px;
+}
+
+.upload-sources button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--dim);
+  font-weight: 650;
+  white-space: nowrap;
+  transition:
+    background var(--quick),
+    color var(--quick);
+}
+
+.upload-sources button:hover {
+  color: var(--text);
+}
+
+.upload-sources button[aria-selected="true"] {
+  background: var(--accent-soft);
   color: var(--accent-text);
 }
 
-.link-field > div {
+.upload li > div {
   display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.upload-open {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.upload form {
+  display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
 }
 
-.link-field textarea {
-  flex: 1;
+.upload textarea {
+  flex: 1 1 260px;
   min-width: 0;
   min-height: 0;
   background: var(--panel);
   line-height: 20px;
   resize: none;
+}
+
+.upload .button:not(.primary) {
+  background: var(--raised-hover);
+}
+
+.upload-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--dim);
 }
 
 .batches {
@@ -158,6 +211,199 @@
 .batch-row small {
   color: var(--dim);
   font-size: 13px;
+}
+
+/* Importing via the browser or an app */
+
+.import-buttons {
+  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  margin-bottom: 12px;
+}
+
+.home .import-buttons {
+  margin-bottom: 26px;
+}
+
+.service-page {
+  display: grid;
+  gap: 14px;
+  max-width: 760px;
+}
+
+.service-page .setup {
+  max-width: none;
+}
+
+.setup h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.other-way {
+  display: grid;
+  gap: 14px;
+}
+
+.other-way > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 4px;
+  color: var(--dim);
+  cursor: pointer;
+  font-weight: 600;
+  list-style: none;
+}
+
+.other-way > summary:hover {
+  color: var(--text);
+}
+
+.other-way > summary svg {
+  transition: rotate var(--quick);
+  rotate: -90deg;
+}
+
+.other-way[open] > summary svg {
+  rotate: 0deg;
+}
+
+.other-way > section + section {
+  margin-top: 14px;
+}
+
+.setup kbd {
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--panel);
+  font: 600 12.5px/1.5 inherit;
+}
+
+.consents {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+
+.copied ul,
+.import-running ul {
+  display: grid;
+  gap: 8px;
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.copied li,
+.import-running li {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.copied li .artwork {
+  flex: none;
+  width: 42px;
+}
+
+.copied li > :is(strong, .input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.copied li .input {
+  background: var(--panel);
+}
+
+.copied > small {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.import-running li > svg {
+  flex: none;
+  color: var(--dim);
+}
+
+.import-running li > svg[data-tone="good"] {
+  color: var(--accent-text);
+}
+
+.import-running li > svg[data-tone="bad"] {
+  color: var(--danger);
+}
+
+.import-running li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.import-running li :is(strong, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.import-running li small {
+  color: var(--dim);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.import-running li .progress {
+  margin-top: 6px;
+}
+
+.import-running > p {
+  max-width: 640px;
+  color: var(--dim);
+}
+
+.spinning {
+  animation: spinning 1.1s linear infinite;
+}
+
+@keyframes spinning {
+  to {
+    rotate: 360deg;
+  }
+}
+
+.player-place {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.player-place code {
+  overflow: hidden;
+  max-width: 100%;
+  color: var(--dim);
+  font: 13.5px/1.5 inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-list[data-blocked] {
+  cursor: default;
+}
+
+.remote-list[data-blocked]:hover {
+  background: var(--raised);
+}
+
+.remote-list[data-blocked] :is(.artwork, strong) {
+  opacity: 0.55;
+}
+
+.remote-list[data-blocked] small {
+  white-space: normal;
 }
 
 /* Choosing places, lists and songs */
@@ -324,7 +570,8 @@
   background: var(--raised);
 }
 
-.setup ol {
+.setup ol,
+.upload ol {
   display: grid;
   gap: 10px;
   margin: 0;
@@ -333,7 +580,8 @@
   list-style: none;
 }
 
-.setup li {
+.setup li,
+.upload li {
   display: grid;
   grid-template-columns: 26px 1fr;
   gap: 11px;
@@ -341,7 +589,8 @@
   counter-increment: step;
 }
 
-.setup li::before {
+.setup li::before,
+.upload li::before {
   content: counter(step);
   height: 26px;
   border-radius: 50%;
@@ -720,4 +969,28 @@ body:has(.import-footer) .toasts {
     flex: 1 1 140px;
     width: auto;
   }
+}
+
+.batch-row .progress {
+  display: block;
+  max-width: 320px;
+  margin: 7px 0 2px;
+}
+
+.batch-row .progress span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.batch-row .progress[data-indeterminate] span {
+  width: 35%;
+  animation: slide 1.1s infinite alternate ease-in-out;
+}
+
+.import-running .percent {
+  min-width: 42px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
 }

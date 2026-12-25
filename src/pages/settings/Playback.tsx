@@ -6,6 +6,7 @@ import { api } from "../../lib/api";
 import type { DeviceInfo } from "../../lib/types";
 import { updateSettings, useSetting } from "../../state/settings";
 import { toastError } from "../../state/ui";
+import { Equaliser } from "./Equaliser";
 import { ChoiceRow, Group, Row, SliderRow, SwitchRow } from "./parts";
 
 export function Playback() {
@@ -32,6 +33,9 @@ export function Playback() {
               : "Play songs back to back without silence, as on live albums."
           }
         />
+      </Group>
+      <Group title="Equaliser">
+        <Equaliser />
       </Group>
       <Group title="When Audify starts">
         <SwitchRow setting="rememberVolume" title="Keep the last volume" />

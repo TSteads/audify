@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { count } from "../lib/format";
 import type { Album, Artist, Folder, Genre, Playlist, TrackSource } from "../lib/types";
 import { type DropPlace, type DragPayload, startDrag, useDropTarget } from "../state/drag";
-import { useLibrary } from "../state/library";
+import { useLibrary, useQuery } from "../state/library";
 import { navigate, type Route, routeKey } from "../state/nav";
 import { player, usePlayer } from "../state/player";
 import { attempt, type MenuItem, openMenu } from "../state/ui";
@@ -95,14 +95,17 @@ export function AlbumCard({ album, showArtist = true }: { album: Album; showArti
   );
 }
 
-export function ArtistCard({ artist }: { artist: Artist }) {
+/** `plays` adds how often the user listened to them. */
+export function ArtistCard({ artist, plays = false }: { artist: Artist; plays?: boolean }) {
   const route = { page: "artist", id: artist.id } as const;
   const source = { type: "artist", id: artist.id } as const;
   return (
     <Card
       route={route}
       title={artist.name}
-      subtitle={count(artist.trackCount, "song")}
+      subtitle={[count(artist.trackCount, "song"), plays && count(artist.plays, "play")]
+        .filter(Boolean)
+        .join(" · ")}
       artwork={<Artwork id={artist.artwork} name={artist.name} kind="artist" size="large" round />}
       round
       source={source}
@@ -169,6 +172,22 @@ export function FolderCard({ folder }: { folder: Folder }) {
           void attempt(api.moveItem(payload.type, payload.id, folder.id, null));
         }
       }}
+    />
+  );
+}
+
+/** The folder that Audify keeps by itself: all music files on this PC. */
+export function InstalledCard() {
+  const { data } = useQuery("installed", () => api.trackIds({ type: "installed" }), ["tracks"]);
+  const source: TrackSource = { type: "installed" };
+  return (
+    <Card
+      route={{ page: "installed" }}
+      title="Installed"
+      subtitle={data ? count(data.ids.length, "song") : "Music files on this PC"}
+      artwork={<Artwork id={null} name="Installed" kind="folder" size="large" />}
+      source={data?.ids.length ? source : undefined}
+      menu={() => collectionMenu(source, "installed", "Installed")}
     />
   );
 }

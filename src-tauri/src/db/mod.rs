@@ -2,7 +2,7 @@
 //! app: queries are short, and long-running work (tag reading, copying,
 //! hashing) always happens outside the lock.
 
-mod migrations;
+pub mod migrations;
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};

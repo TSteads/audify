@@ -15,7 +15,7 @@ interface SettingsStore {
 /** Filled in by `loadSettings` before the first render. */
 export const useSettingsStore = create<SettingsStore>(() => ({
   settings: {} as Settings,
-  info: { version: "", repository: null, artworkDir: "" },
+  info: { version: "", repository: "", artworkDir: "" },
 }));
 
 export function useSetting<K extends keyof Settings>(key: K): Settings[K] {

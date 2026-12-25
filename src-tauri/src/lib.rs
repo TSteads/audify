@@ -15,17 +15,23 @@ mod library;
 mod online;
 mod player;
 mod playlists;
+mod profiles;
 mod settings;
 
-use std::path::PathBuf;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use parking_lot::Mutex;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
+use tauri_plugin_log::{Target, TargetKind};
 
 use db::Db;
 use imports::{Imports, Notice as ImportNotice};
+use integrations::discord::Discord;
+use integrations::loudness::Loudness;
 use integrations::{media_controls, notifications, shortcuts, tray, windows};
 use jobs::Jobs;
 use library::import::Job;
@@ -43,6 +49,8 @@ pub struct App {
     pub jobs: Jobs,
     pub imports: Arc<Imports>,
     pub accounts: Arc<Accounts>,
+    pub loudness: Loudness,
+    pub discord: Discord,
     /// Only one waveform is computed at a time.
     pub waveform_lock: Mutex<()>,
 }
@@ -78,11 +86,52 @@ pub fn problem(app: &AppHandle, message: impl Into<String>) {
     let _ = app.emit("problem", message.into());
 }
 
+/// Left in the data folder when the user wants everything deleted. The files
+/// are in use while Audify runs, so the next start does it.
+pub const ERASE_MARK: &str = "delete-everything";
+
+fn erase_if_asked(data: &Path, logs: Option<PathBuf>) {
+    let mark = data.join(ERASE_MARK);
+    if !mark.exists() {
+        return;
+    }
+    let files = ["library.db", "library.db-wal", "library.db-shm"].map(|name| data.join(name));
+    // The previous Audify may still be closing its files.
+    for _ in 0..50 {
+        for file in files.iter().filter(|f| f.exists()) {
+            let _ = std::fs::remove_file(file);
+        }
+        if files.iter().all(|f| !f.exists()) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    profiles::erase(data);
+    let artwork = data.join("artwork");
+    let _ = std::fs::remove_dir_all(&artwork);
+    if artwork.exists() || files.iter().any(|f| f.exists()) {
+        log::error!("not everything could be deleted; the next start tries again");
+        return;
+    }
+    for log in logs.and_then(|dir| std::fs::read_dir(dir).ok()).into_iter().flatten().flatten() {
+        let _ = std::fs::OpenOptions::new().write(true).truncate(true).open(log.path());
+    }
+    let _ = std::fs::remove_file(mark);
+}
+
 /// `AUDIFY_DATA_DIR` moves everything, for portable use and for testing.
-fn data_dir(app: &AppHandle) -> tauri::Result<(PathBuf, PathBuf)> {
-    if let Some(dir) = std::env::var_os("AUDIFY_DATA_DIR") {
-        // Also turns forward slashes around, which some Windows functions insist on.
-        let dir = std::path::absolute(dir)?;
+pub fn moved_dir() -> Option<PathBuf> {
+    // Also turns forward slashes around, which some Windows functions insist on.
+    std::path::absolute(std::env::var_os("AUDIFY_DATA_DIR")?).ok()
+}
+
+fn log_dir(app: &AppHandle) -> Option<PathBuf> {
+    moved_dir().map(|dir| dir.join("logs")).or_else(|| app.path().app_log_dir().ok())
+}
+
+/// The folders for the library data and for copied music.
+pub fn data_dir(app: &AppHandle) -> tauri::Result<(PathBuf, PathBuf)> {
+    if let Some(dir) = moved_dir() {
         let music = dir.join("Music");
         return Ok((dir, music));
     }
@@ -94,10 +143,17 @@ fn data_dir(app: &AppHandle) -> tauri::Result<(PathBuf, PathBuf)> {
 fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let (data, music) = data_dir(app)?;
     std::fs::create_dir_all(&data)?;
+    erase_if_asked(&data, log_dir(app));
+    let imported = profiles::take_over(&data);
     let db = Arc::new(Db::open(&data.join("library.db"))?);
     let settings =
         Arc::new(SettingsStore::load(db.clone(), music.to_string_lossy().into_owned())?);
     let artwork = ArtworkStore::new(data.join("artwork"))?;
+    if imported {
+        if let Err(error) = profiles::tidy_covers(&db, &artwork) {
+            log::warn!("old covers could not be deleted: {error}");
+        }
+    }
     app.asset_protocol_scope().allow_directory(artwork.dir(), false)?;
     let current = settings.get();
     let player = Player::new(db.clone(), &current);
@@ -119,6 +175,10 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     library_changed(&notices, LibraryChange::TRACKS);
                     notices.state::<App>().player.refresh();
                 }
+                ImportNotice::Replaced(entries) => {
+                    notices.state::<App>().player.substitute(&entries);
+                    library_changed(&notices, LibraryChange::TRACKS);
+                }
                 ImportNotice::Playlists => library_changed(&notices, LibraryChange::PLAYLISTS),
                 ImportNotice::Found(count) => {
                     library_changed(&notices, LibraryChange::PLAYLISTS);
@@ -136,9 +196,12 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         settings,
         artwork,
         player: player.clone(),
+        loudness: Loudness::start(),
+        discord: Discord::start(app.clone(), &current),
         waveform_lock: Mutex::new(()),
     });
 
+    windows::create_main(app, &data.join("player"))?;
     tray::create(app)?;
     tray::sync(app, &current);
     shortcuts::register(app, &current);
@@ -152,6 +215,9 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 controls.update(&state);
             }
             tray::update(&handle, &state);
+            let app = handle.state::<App>();
+            app.loudness.update(&state);
+            app.discord.update(&state);
             let _ = handle.emit("player", *state);
         }
         Notice::SongStarted(track) => notifications::song_started(&handle, &track),
@@ -170,11 +236,27 @@ fn setup(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub fn run() {
+    let log_target = match moved_dir() {
+        Some(dir) => {
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", dir.join("webview"));
+            TargetKind::Folder { path: dir.join("logs"), file_name: None }
+        }
+        None => TargetKind::LogDir { file_name: None },
+    };
+    let mut context = tauri::generate_context!();
+    if let Some(dir) = moved_dir() {
+        // Runs beside the installed Audify, and only once for each folder.
+        let mut hasher = DefaultHasher::new();
+        dir.hash(&mut hasher);
+        let identifier = &mut context.config_mut().identifier;
+        *identifier = format!("{identifier}.{:x}", hasher.finish());
+    }
     let app = tauri::Builder::default()
         // Must come first, so a second start hands over before doing anything.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| windows::show_main(app)))
         .plugin(
             tauri_plugin_log::Builder::new()
+                .targets([Target::new(TargetKind::Stdout), Target::new(log_target)])
                 .level(log::LevelFilter::Info)
                 .level_for("symphonia_core", log::LevelFilter::Warn)
                 .level_for("symphonia_bundle_mp3", log::LevelFilter::Error)
@@ -198,17 +280,21 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(commands::handler())
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("Audify could not start");
 
     app.run(|app, event| {
-        if let RunEvent::Exit = event {
-            if let Some(state) = app.try_state::<App>() {
+        let Some(state) = app.try_state::<App>() else { return };
+        match event {
+            // The browser is still there.
+            RunEvent::ExitRequested { .. } => state.loudness.leave(),
+            RunEvent::Exit => {
                 state.jobs.cancel();
                 state.imports.cancel_all();
                 state.accounts.cancel_connecting();
                 state.player.save();
             }
+            _ => {}
         }
     });
 }

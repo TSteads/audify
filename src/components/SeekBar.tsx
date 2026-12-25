@@ -44,7 +44,8 @@ export function SeekBar({ slim = false }: { slim?: boolean }) {
   const track = usePlayer((s) => s.track);
   const duration = usePlayer((s) => s.duration);
   const style = useSetting("seekbar");
-  const waveform = style === "waveform" && !slim;
+  // Only files can be looked at.
+  const waveform = style === "waveform" && !slim && !track?.service;
   const peaks = useWaveform(track?.id, waveform);
   const position = usePosition(waveform ? 120 : 250);
 
@@ -105,7 +106,7 @@ export function SeekBar({ slim = false }: { slim?: boolean }) {
         onPointerCancel={() => setDragging(null)}
         onPointerLeave={() => setHover(null)}
         onKeyDown={(event) => {
-          if (event.ctrlKey || event.altKey) return;
+          if (event.ctrlKey || event.altKey || event.shiftKey) return;
           const step = event.key === "ArrowRight" ? 5 : event.key === "ArrowLeft" ? -5 : 0;
           if (!step || !enabled) return;
           event.preventDefault();

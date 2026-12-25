@@ -1,4 +1,4 @@
-# Push a tag such as v0.2.0 to build the installer and draft a release with it.
+# Push a tag such as v0.2.0 to build the installer and publish a release with it.
 # The tag has to match the version in package.json.
 name: Release
 
@@ -35,13 +35,15 @@ jobs:
       - run: npm test
       - run: npx tauri build
         env:
-          # Optional repository variable, see .env.example.
+          # Optional repository variables, see .env.example.
           AUDIFY_SPOTIFY_CLIENT_ID: ${{ vars.AUDIFY_SPOTIFY_CLIENT_ID }}
-      - name: Draft the release
+          AUDIFY_DISCORD_APP_ID: ${{ vars.AUDIFY_DISCORD_APP_ID }}
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd src-tauri/target/release/bundle/nsis
           sha256sum *.exe > SHA256SUMS.txt
           gh release create "$GITHUB_REF_NAME" *.exe SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --draft --generate-notes --title "Audify $GITHUB_REF_NAME"
+            --repo "$GITHUB_REPOSITORY" --title "Audify $GITHUB_REF_NAME" --generate-notes \
+            --notes "Download **Audify_${GITHUB_REF_NAME#v}_x64-setup.exe** below and open it. The [install guide](https://github.com/$GITHUB_REPOSITORY#installation) explains the warning Windows may show, updating and removing."

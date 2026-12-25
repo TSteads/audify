@@ -6,6 +6,8 @@ import type {
   Album,
   AppInfo,
   Artist,
+  Copied,
+  DiscordStatus,
   DeviceInfo,
   Folder,
   Genre,
@@ -16,18 +18,25 @@ import type {
   ItemKind,
   LibraryStats,
   MusicFolder,
+  MusicPlayer,
   OnlineArtist,
+  OnlineReport,
   OnlineSong,
+  OpenList,
   Place,
   PlayContext,
+  PlayerList,
   PlayerState,
   Playlist,
+  Profile,
   QueueView,
+  Recap,
   RemoteList,
   Repeat,
   SearchResults,
   Service,
   Settings,
+  SongList,
   Sort,
   Track,
   TrackEdit,
@@ -39,26 +48,53 @@ export const api = {
   appReady: () => invoke<void>("app_ready"),
   appInfo: () => invoke<AppInfo>("app_info"),
   revealInExplorer: (path: string) => invoke<void>("reveal_in_explorer", { path }),
+  openLibraryFolder: () => invoke<void>("open_library_folder"),
   openMini: () => invoke<void>("open_mini"),
   closeMini: () => invoke<void>("close_mini"),
   toggleMini: () => invoke<void>("toggle_mini"),
   allowPreview: (path: string) => invoke<void>("allow_preview", { path }),
 
+  dataFolder: () => invoke<string>("data_folder"),
+  /** Deletes everything Audify stores and restarts it. */
+  deleteData: (copies: boolean) => invoke<void>("delete_data", { copies }),
+
+  profiles: () => invoke<Profile[]>("profiles_saved"),
+  saveProfile: (name: string) => invoke<Profile>("profile_save", { name }),
+  exportProfile: (path: string) => invoke<Profile>("profile_export", { path }),
+  readProfile: (path: string) => invoke<Profile>("profile_read", { path }),
+  /** Restarts Audify, unless only the settings are taken over. */
+  useProfile: (path: string, onlySettings: boolean) =>
+    invoke<Settings>("profile_use", { path, onlySettings }),
+  deleteProfile: (path: string) => invoke<void>("profile_delete", { path }),
+
   settings: () => invoke<Settings>("get_settings"),
+  previewEqualiser: (bands: number[]) => invoke<void>("preview_equaliser", { bands }),
+  discordStatus: () => invoke<DiscordStatus>("discord_status"),
   updateSettings: (patch: Partial<Settings>) => invoke<Settings>("update_settings", { patch }),
   resetSettings: () => invoke<Settings>("reset_settings"),
 
   stats: () => invoke<LibraryStats>("library_stats"),
-  trackIds: (source: TrackSource, sort?: Sort | null, filter?: string) =>
-    invoke<TrackIds>("track_ids", { source, sort, filter }),
+  recap: (year: number) => invoke<Recap>("recap", { year }),
+  /** The years with music, newest first. */
+  recapYears: () => invoke<number[]>("recap_years"),
+  trackIds: (
+    source: TrackSource,
+    sort?: Sort | null,
+    filter?: string,
+    service?: string | null,
+  ) =>
+    invoke<TrackIds>("track_ids", { source, sort, filter, service }),
   tracks: (ids: number[]) => invoke<Track[]>("get_tracks", { ids }),
-  albums: () => invoke<Album[]>("get_albums"),
+  albums: (service?: string | null) => invoke<Album[]>("get_albums", { service }),
   recentAlbums: (limit: number) => invoke<Album[]>("recent_albums", { limit }),
   album: (id: number) => invoke<Album | null>("get_album", { id }),
   artistAlbums: (id: number) => invoke<Album[]>("artist_albums", { id }),
-  artists: () => invoke<Artist[]>("get_artists"),
+  artists: (service?: string | null) => invoke<Artist[]>("get_artists", { service }),
   artist: (id: number) => invoke<Artist | null>("get_artist", { id }),
-  genres: () => invoke<Genre[]>("get_genres"),
+  /** Resolves to the artist to show afterwards. */
+  splitArtist: (id: number, split: boolean) =>
+    invoke<number | null>("split_artist", { id, split }),
+  genres: (service?: string | null) => invoke<Genre[]>("get_genres", { service }),
   search: (query: string, sort?: Sort | null) => invoke<SearchResults>("search", { query, sort }),
   waveform: (id: number) => invoke<number[]>("get_waveform", { id }),
 
@@ -80,8 +116,22 @@ export const api = {
     options: { shortest?: number; playlist?: number | null } = {},
   ) => invoke<number>("import_read_files", { source, paths, ...options }),
   importReadLinks: (text: string) => invoke<number>("import_read_links", { text }),
+  /** Services with an app on this PC. */
+  mediaApps: () => invoke<string[]>("media_apps"),
+  /** Music links on the clipboard; never any other text. */
+  copiedLinks: (service: string | null = null) => invoke<string[]>("copied_links", { service }),
   importReadList: (service: Service, list: RemoteList) =>
     invoke<number>("import_read_list", { service, list }),
+  /** The playlist or likes that were just copied from a service. */
+  copiedList: (service: Service) => invoke<Copied>("copied_list", { service }),
+  spotifyExport: (paths: string[]) => invoke<SongList[]>("spotify_export", { paths }),
+  importSongs: (list: SongList) => invoke<number>("import_songs", { list }),
+  /** The Music folder and the iTunes library, where they exist. */
+  playerPlaces: () => invoke<[string | null, string | null]>("player_places"),
+  playerLists: (player: MusicPlayer, place: string | null) =>
+    invoke<PlayerList[]>("player_lists", { player, place }),
+  importPlayerLists: (player: MusicPlayer, place: string | null, ids: string[], copy: boolean) =>
+    invoke<number[]>("import_player_lists", { player, place, ids, copy }),
   importStart: (batch: number, items: number[], options: ImportOptions) =>
     invoke<void>("import_start", { batch, items, options }),
   importRetry: (batch: number) => invoke<void>("import_retry", { batch }),
@@ -100,13 +150,15 @@ export const api = {
   accountDisconnect: (service: Service) => invoke<boolean>("account_disconnect", { service }),
   accountLists: (service: Service) => invoke<RemoteList[]>("account_lists", { service }),
 
-  onlineSongs: (playlist: number | null = null) =>
-    invoke<OnlineSong[]>("online_songs", { playlist }),
+  onlineSongs: () => invoke<OnlineSong[]>("online_songs"),
+  /** The list behind a link, or nothing if the link is something else. */
+  onlineList: (link: string) => invoke<OpenList | null>("online_list", { link }),
+  onlineReport: (token: number, turn: number, report: OnlineReport) =>
+    invoke<void>("online_report", { token, turn, report }),
   onlineArtists: () => invoke<OnlineArtist[]>("online_artists"),
   linkOnlineSong: (song: number, track: number) =>
     invoke<void>("link_online_song", { song, track }),
   removeOnlineSongs: (ids: number[]) => invoke<void>("remove_online_songs", { ids }),
-  removeGap: (playlist: number, song: number) => invoke<void>("remove_gap", { playlist, song }),
   removeOnlineArtist: (id: number) => invoke<void>("remove_online_artist", { id }),
 
   editTracks: (ids: number[], edit: TrackEdit) => invoke<string[]>("edit_tracks", { ids, edit }),

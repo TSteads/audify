@@ -25,6 +25,7 @@ export const usePlayer = create<PlayerStore>(() => ({
   hasNext: false,
   queueLength: 0,
   queueVersion: 0,
+  online: null,
   receivedAt: 0,
 }));
 
@@ -45,8 +46,9 @@ export async function startPlayer(): Promise<void> {
 }
 
 export function livePosition(): number {
-  const { playing, position, duration, receivedAt } = usePlayer.getState();
-  const elapsed = playing ? (performance.now() - receivedAt) / 1000 : 0;
+  const { playing, position, duration, receivedAt, online } = usePlayer.getState();
+  const moving = playing && (online?.running ?? true);
+  const elapsed = moving ? (performance.now() - receivedAt) / 1000 : 0;
   return Math.min(position + elapsed, duration || Infinity);
 }
 
@@ -74,6 +76,12 @@ export const player = {
     usePlayer.setState({ position: seconds, receivedAt: performance.now() });
     run(api.seek(seconds));
   },
+  seekBy: (seconds: number) => {
+    const { track, duration } = usePlayer.getState();
+    if (!track) return;
+    const end = duration ? duration - 1 : Infinity;
+    player.seek(Math.max(0, Math.min(end, livePosition() + seconds)));
+  },
   setVolume: (volume: number) => {
     usePlayer.setState({ volume, muted: false });
     run(api.setVolume(volume));
@@ -90,7 +98,7 @@ export const player = {
     const { track } = usePlayer.getState();
     if (track) run(api.setLiked([track.id], !track.liked));
   },
-  play: (ids: number[], start: number | undefined, context?: PlayContext, shuffle?: boolean) =>
+  play: (ids: number[], start: number | undefined, context?: PlayContext, shuffle?: true) =>
     run(api.playTracks(ids, { start, shuffle, context })),
   enqueue: (ids: number[], first: boolean) =>
     run(

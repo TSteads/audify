@@ -1,8 +1,9 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { ChevronLeft, ChevronRight, Import, Search, Settings, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Import, Menu, Search, Settings, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { goBack, goForward, navigate, useNav, useRoute } from "../state/nav";
+import { updateSettings, useSetting } from "../state/settings";
 import { useUi } from "../state/ui";
 import { IconButton } from "./controls";
 
@@ -103,10 +104,18 @@ export function WindowControls() {
 export function TopBar() {
   const canGoBack = useNav((s) => s.index > 0);
   const canGoForward = useNav((s) => s.index < s.entries.length - 1);
+  const sidebarOpen = useSetting("sidebarOpen");
   const onSettings = useRoute().page === "settings";
   return (
     <header className="topbar" data-tauri-drag-region>
       <div className="topbar-start" data-tauri-drag-region>
+        <IconButton
+          icon={Menu}
+          size={20}
+          label={sidebarOpen ? "Hide the tabs" : "Show the tabs"}
+          aria-expanded={sidebarOpen}
+          onClick={() => updateSettings({ sidebarOpen: !sidebarOpen })}
+        />
         <div className="brand" data-tauri-drag-region>
           <Logo />
           <span>Audify</span>

@@ -6,6 +6,7 @@ use serde_json::Value;
 use url::Url;
 
 use super::accounts::{Accounts, Profile};
+use super::links::split_upload_title;
 use super::spotify::text;
 use super::{Remote, RemoteList, Service};
 use crate::error::{Error, Result};
@@ -85,11 +86,13 @@ pub fn lists(accounts: &Accounts) -> Result<Vec<RemoteList>> {
 fn track(entry: &Value) -> Option<Remote> {
     let entry = entry.get("track").filter(|t| t.is_object()).unwrap_or(entry);
     let offered = entry.get("downloadable").and_then(Value::as_bool).unwrap_or(false);
+    let artist = text(entry, "/metadata_artist").or(text(entry, "/user/username"));
+    let (title, artist) = split_upload_title(&text(entry, "/title")?, artist.as_deref());
     Some(Remote {
         service: "soundcloud",
         id: identity(entry)?,
-        title: text(entry, "/title")?,
-        artist: text(entry, "/metadata_artist").or(text(entry, "/user/username")),
+        title,
+        artist,
         duration: entry.get("duration").and_then(Value::as_f64).map(|ms| ms / 1000.0),
         url: text(entry, "/permalink_url").unwrap_or_default(),
         artwork_url: text(entry, "/artwork_url").or(text(entry, "/user/avatar_url")),

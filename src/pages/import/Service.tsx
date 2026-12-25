@@ -1,14 +1,18 @@
-import { Copy, ExternalLink, RefreshCw, Unplug } from "lucide-react";
+import { ChevronDown, Copy, Download, ExternalLink, RefreshCw, Unplug } from "lucide-react";
 import { type FormEvent, type ReactNode, useEffect, useState } from "react";
 
 import { EmptyState, IconButton, Loading } from "../../components/controls";
 import { api } from "../../lib/api";
 import { count } from "../../lib/format";
 import type { Account, RemoteList, Service } from "../../lib/types";
-import { loadLists, review, useImports } from "../../state/imports";
-import { attempt, errorText, openDialog, toast } from "../../state/ui";
-import { FilterField } from "../Library";
+import { giveConsent, hasConsent, withdrawConsent } from "../../state/consent";
+import { importEverything, importLists, loadLists, signIn, useImports } from "../../state/imports";
+import { navigate } from "../../state/nav";
+import { attempt, errorText, openDialog, toast, toastError } from "../../state/ui";
+import { CopySongs } from "./Copying";
 import { Cover, open } from "./parts";
+import { type Choice, Picker, Progress } from "./Picker";
+import { UploadMedia } from "./Upload";
 
 interface Guide {
   about: string;
@@ -22,7 +26,7 @@ interface Guide {
 const GUIDES: Record<Service, Guide> = {
   spotify: {
     about:
-      "Audify reads your playlists, liked songs and followed artists, then finds the same songs among your own files. Spotify does not provide audio files, so songs you don’t own stay as links.",
+      "Audify reads your playlists, liked songs and followed artists, and puts them in the same order here. Your own files are used where you have them. Other songs play in Spotify’s player, which usually only gives other apps a preview.",
     dashboard: "Spotify dashboard",
     dashboardUrl: "https://developer.spotify.com/dashboard",
     revokeUrl: "https://www.spotify.com/account/apps/",
@@ -36,7 +40,7 @@ const GUIDES: Record<Service, Guide> = {
   },
   soundcloud: {
     about:
-      "Audify reads your playlists and likes, then finds the same songs among your own files. SoundCloud does not let apps save its audio. When a creator offers a download, Audify takes you to the track’s page to get it.",
+      "Audify brings over your playlists and likes in the same order. Your own files are used where you have them, and all other songs play in SoundCloud’s player inside Audify.",
     dashboard: "SoundCloud apps page",
     dashboardUrl: "https://soundcloud.com/you/apps",
     revokeUrl: "https://soundcloud.com/settings/connections",
@@ -47,27 +51,87 @@ const GUIDES: Record<Service, Guide> = {
       <>Save, then copy the client ID and the client secret.</>,
     ],
   },
+  youtube: {
+    about:
+      "Audify brings over your playlists and liked music in the same order. Your own files are used where you have them, and all other songs play in YouTube’s player inside Audify.",
+    dashboard: "Google Cloud console",
+    dashboardUrl: "https://console.cloud.google.com/auth/clients",
+    revokeUrl: "https://myaccount.google.com/connections",
+    requirement: "Creating a client ID is free, and any Google account can do it.",
+    steps: () => [
+      <>Open the Google Cloud console and create a project. Any name will do.</>,
+      <>Under “APIs &amp; Services”, turn on “YouTube Data API v3”.</>,
+      <>Set up the consent screen, and add your own Google account as a test user.</>,
+      <>Create a client of the type “Desktop app”, and copy its client ID and secret.</>,
+    ],
+  },
 };
 
-export function ServicePage({ service }: { service: Service }) {
+export function ServicePage({ service, via = "browser" }: { service: Service; via?: "browser" | "app" }) {
   const account = useImports((s) => s.accounts.find((a) => a.service === service));
   const [editing, setEditing] = useState(false);
+  const [started, setStarted] = useState<number[] | null>(null);
   if (!account) return <Loading />;
-  if (account.connected) return <Connected account={account} />;
-  const guide = GUIDES[service];
-  const setUp = editing || !account.ready;
-  return (
-    <div className="settings">
-      <header className="page-head">
-        <h1>Connect {account.name}</h1>
-        <p>{guide.about}</p>
-      </header>
-      {setUp ? (
-        <SetUp account={account} onDone={() => setEditing(false)} />
+  const { name, ready, connected } = account;
+  if (started) {
+    return (
+      <>
+        <header className="page-head">
+          <h1>{name}</h1>
+        </header>
+        <Progress ids={started} onMore={() => setStarted(null)} />
+      </>
+    );
+  }
+  if (connected) return <Connected account={account} onStarted={setStarted} />;
+
+  const signingIn = (
+    <>
+      {ready && !editing ? (
+        <Connect account={account} onEdit={() => setEditing(true)} onStarted={setStarted} />
       ) : (
-        <Connect account={account} onEdit={() => setEditing(true)} />
+        <SetUp account={account} onDone={() => setEditing(false)} />
+      )}
+    </>
+  );
+  const copying = <CopySongs service={service} onStarted={setStarted} />;
+  return (
+    <div className="service-page">
+      <header className="page-head">
+        <h1>
+          Import from {via === "app" ? `the ${name} app` : name}
+        </h1>
+        <p>{GUIDES[service].about}</p>
+      </header>
+      {/* The easiest way comes first. Spotify has no public lists. */}
+      {service !== "spotify" && <UploadMedia only={service} />}
+      {ready ? signingIn : service === "spotify" && copying}
+      {!ready && (
+        <OtherWay title={`Sign in to ${name}, with a one-time set-up`} open={editing}>
+          {signingIn}
+        </OtherWay>
+      )}
+      {(ready || service !== "spotify") && (
+        <OtherWay title={`Copy songs from ${name} by hand`}>{copying}</OtherWay>
+      )}
+      {via === "app" && (
+        <p className="toolbar-note">
+          Songs downloaded inside the {name} app are locked to it, so no other player can use them.
+        </p>
       )}
     </div>
+  );
+}
+
+function OtherWay({ title, open, children }: { title: string; open?: boolean; children: ReactNode }) {
+  return (
+    <details className="other-way" open={open || undefined}>
+      <summary>
+        <ChevronDown size={18} aria-hidden />
+        {title}
+      </summary>
+      {children}
+    </details>
   );
 }
 
@@ -95,6 +159,7 @@ function SetUp({ account, onDone }: { account: Account; onDone: () => void }) {
   };
   return (
     <form className="setup" onSubmit={submit}>
+      <h2>Sign in with your own key</h2>
       <p>
         {account.name} asks every copy of an open-source app to use its own key, called a client ID.
         You only do this once.
@@ -137,73 +202,139 @@ function SetUp({ account, onDone }: { account: Account; onDone: () => void }) {
       </button>
       <small>
         {guide.requirement} Your details are encrypted by Windows and only leave this PC to sign in
-        at {account.name}.
+        at {account.name}. Playlists then load with one click, any time.
       </small>
     </form>
   );
 }
 
-function Connect({ account, onEdit }: { account: Account; onEdit: () => void }) {
-  const [error, setError] = useState<string | null>(null);
-  const connect = () => {
-    setError(null);
-    api.accountConnect(account.service).then(
-      () => toast(`${account.name} is connected`),
-      (problem) => setError(errorText(problem)),
-    );
+function Connect({
+  account,
+  onEdit,
+  onStarted,
+}: {
+  account: Account;
+  onEdit: () => void;
+  onStarted: (ids: number[]) => void;
+}) {
+  const { service, name } = account;
+  const error = useImports((s) => s.signInError);
+  const [known] = useState(() => hasConsent(service));
+  const [reading, setReading] = useState(known);
+  const [age, setAge] = useState(known);
+  const [everything, setEverything] = useState(true);
+
+  // Goes on in the background if the user leaves this page.
+  const connect = async () => {
+    giveConsent(service);
+    if (!(await signIn(account)) || !everything) return;
+    try {
+      const started = await importEverything(service);
+      if (started.length > 0) onStarted(started);
+    } catch (problem) {
+      toastError(problem);
+    }
   };
+
+  if (account.connecting) {
+    return (
+      <div className="setup">
+        <p role="status">
+          Finish signing in to {name} in your browser. Audify comes back by itself.
+        </p>
+        <Loading />
+        <button type="button" className="button" onClick={() => void api.accountCancel()}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
   return (
-    <div className="setup">
-      {account.connecting ? (
-        <>
-          <p role="status">
-            Finish signing in to {account.name} in your browser. Audify continues by itself.
-          </p>
-          <Loading />
-          <button type="button" className="button" onClick={() => void api.accountCancel()}>
-            Cancel
+    <form
+      className="setup"
+      onSubmit={(event) => {
+        event.preventDefault();
+        void connect();
+      }}
+    >
+      <p>
+        Your browser opens so you can sign in at {name} itself. Audify never sees your password, and
+        can only read your collection, not change it.
+      </p>
+      {!known && (
+        <div className="consents">
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={reading}
+              onChange={(event) => setReading(event.target.checked)}
+            />
+            Audify may read my {name} playlists and likes, and keep them on this PC
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={age} onChange={(event) => setAge(event.target.checked)} />
+            I am 13 or older, or a parent or guardian agrees
+          </label>
+          <button
+            type="button"
+            className="text-link"
+            onClick={() => navigate({ page: "settings", tab: "privacy" })}
+          >
+            Privacy policy
           </button>
-        </>
-      ) : (
-        <>
-          <p>
-            Your browser opens so you can sign in at {account.name} itself. Audify never sees your
-            password, and can only read your collection, not change it.
-          </p>
-          {error && (
-            <p className="dialog-error" role="alert">
-              {error}
-            </p>
-          )}
-          <div className="page-actions">
-            <button type="button" className="button primary" onClick={connect}>
-              Connect {account.name}
-            </button>
-            <button type="button" className="button" onClick={onEdit}>
-              {account.builtIn ? "Use my own client ID" : "Change client ID"}
-            </button>
-          </div>
-        </>
+        </div>
       )}
-    </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={everything}
+          onChange={(event) => setEverything(event.target.checked)}
+        />
+        Then import all my playlists and likes
+      </label>
+      {error && (
+        <p className="dialog-error" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="page-actions">
+        <button type="submit" className="button primary" disabled={!reading || !age}>
+          Sign in to {name}
+        </button>
+        <button type="button" className="button" onClick={onEdit}>
+          {account.builtIn ? "Use my own client ID" : "Change client ID"}
+        </button>
+      </div>
+    </form>
   );
 }
 
-const SECTIONS: { title: string; kinds: RemoteList["kind"][] }[] = [
-  { title: "Your collection", kinds: ["liked", "artists"] },
-  { title: "Playlists", kinds: ["playlist"] },
-  { title: "Liked playlists", kinds: ["likedPlaylist"] },
-];
-
 const keyOf = (list: RemoteList) => `${list.kind}:${list.id}`;
 
-function Connected({ account }: { account: Account }) {
+function choiceOf(list: RemoteList): Choice {
+  const songs = list.count !== null && count(list.count, list.kind === "artists" ? "artist" : "song");
+  return {
+    key: keyOf(list),
+    kind: list.kind === "album" ? "playlist" : list.kind,
+    name: list.name,
+    detail: [songs, list.owner].filter(Boolean).join(" · "),
+    artworkUrl: list.artworkUrl,
+    url: list.url,
+    blocked: list.count === 0 ? "Empty" : undefined,
+  };
+}
+
+function Connected({
+  account,
+  onStarted,
+}: {
+  account: Account;
+  onStarted: (ids: number[]) => void;
+}) {
   const { service, name } = account;
   const guide = GUIDES[service];
   const lists = useImports((s) => s.lists[service]);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState("");
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
 
   const load = () => {
     setError(null);
@@ -222,6 +353,7 @@ function Connected({ account }: { account: Account }) {
       danger: true,
       run: async () => {
         const revoked = await api.accountDisconnect(service);
+        withdrawConsent(service);
         useImports.setState((s) => ({ batches: s.batches.filter((b) => b.source !== service) }));
         toast(revoked ? `${name} is disconnected` : `Disconnected. You can also remove Audify’s access on the ${name} website.`, {
           action: revoked ? undefined : { label: "Open", run: () => open(guide.revokeUrl) },
@@ -229,15 +361,18 @@ function Connected({ account }: { account: Account }) {
       },
     });
 
-  const importChosen = async () => {
-    const picked = lists!.filter((list) => chosen.has(keyOf(list)));
-    setChosen(new Set());
-    if (picked.length === 1) return void review(api.importReadList(service, picked[0]));
-    for (const list of picked) if (!(await attempt(api.importReadList(service, list)))) return;
-    toast(`Reading ${count(picked.length, "list")}. You find them on the Import page.`);
+  const importChosen = async (keys: string[]) => {
+    const started = await importLists(service, lists!.filter((l) => keys.includes(keyOf(l))));
+    if (started.length > 0) onStarted(started);
   };
 
-  const wanted = filter.trim().toLowerCase();
+  const downloads: Choice = {
+    key: "downloads",
+    kind: "downloads",
+    name: "Downloaded songs",
+    detail: "",
+    blocked: `Locked to the ${name} app, so no other player can use them`,
+  };
   return (
     <>
       <header className="page-head split">
@@ -245,15 +380,21 @@ function Connected({ account }: { account: Account }) {
           <Cover url={account.imageUrl} name={account.user ?? name} kind="artist" />
           <div>
             <h1>{name}</h1>
-            <p>
-              Connected{account.user && ` as ${account.user}`}. Pick what to bring over.
-            </p>
+            <p>Signed in{account.user && ` as ${account.user}`}. Tick what to bring over.</p>
           </div>
         </div>
         <div className="page-actions">
           <IconButton icon={RefreshCw} label="Load again" onClick={load} />
+          <button
+            type="button"
+            className="button"
+            disabled={!lists || lists.every((l) => l.count === 0)}
+            onClick={() => void importChosen(lists!.filter((l) => l.count !== 0).map(keyOf))}
+          >
+            <Download size={16} aria-hidden /> Import everything
+          </button>
           <button type="button" className="button" onClick={disconnect}>
-            <Unplug size={16} /> Disconnect
+            <Unplug size={16} aria-hidden /> Disconnect
           </button>
         </div>
       </header>
@@ -272,74 +413,11 @@ function Connected({ account }: { account: Account }) {
       ) : !lists ? (
         <Loading />
       ) : (
-        <>
-          <div className="toolbar sticky">
-            <button
-              type="button"
-              className="button primary"
-              disabled={chosen.size === 0}
-              onClick={() => void importChosen()}
-            >
-              Import {chosen.size > 0 ? count(chosen.size, "list") : "selected"}
-            </button>
-            <span className="spacer" />
-            <FilterField value={filter} onChange={setFilter} />
-          </div>
-          {SECTIONS.map(({ title, kinds }) => {
-            const shown = lists.filter(
-              (l) => kinds.includes(l.kind) && l.name.toLowerCase().includes(wanted),
-            );
-            if (shown.length === 0) return null;
-            return (
-              <section key={title} className="remote-lists">
-                <h2 className="section-title">{title}</h2>
-                <div>
-                  {shown.map((list) => (
-                    <label key={keyOf(list)} className="remote-list">
-                      <input
-                        type="checkbox"
-                        checked={chosen.has(keyOf(list))}
-                        onChange={() => {
-                          const next = new Set(chosen);
-                          if (!next.delete(keyOf(list))) next.add(keyOf(list));
-                          setChosen(next);
-                        }}
-                      />
-                      <Cover
-                        url={list.artworkUrl}
-                        name={list.name}
-                        kind={list.kind === "liked" ? "liked" : list.kind === "artists" ? "artist" : "playlist"}
-                      />
-                      <span>
-                        <strong>{list.name}</strong>
-                        <small>
-                          {[
-                            list.count !== null &&
-                              count(list.count, list.kind === "artists" ? "artist" : "song"),
-                            list.owner,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </small>
-                      </span>
-                      {list.url && (
-                        <IconButton
-                          icon={ExternalLink}
-                          size={15}
-                          label={`Open on ${name}`}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            open(list.url!);
-                          }}
-                        />
-                      )}
-                    </label>
-                  ))}
-                </div>
-              </section>
-            );
-          })}
-        </>
+        <Picker
+          choices={[...lists.map(choiceOf), ...(service === "youtube" ? [] : [downloads])]}
+          site={name}
+          onImport={importChosen}
+        />
       )}
     </>
   );

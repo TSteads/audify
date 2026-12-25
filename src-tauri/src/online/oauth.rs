@@ -42,6 +42,11 @@ fn endpoints(service: Service) -> Endpoints {
             token: "https://secure.soundcloud.com/oauth/token",
             scope: None,
         },
+        Service::Youtube => Endpoints {
+            authorize: "https://accounts.google.com/o/oauth2/v2/auth",
+            token: "https://oauth2.googleapis.com/token",
+            scope: Some("https://www.googleapis.com/auth/youtube.readonly"),
+        },
     }
 }
 
@@ -92,8 +97,8 @@ pub fn sign_in(
 ) -> Result<Tokens> {
     let listener = TcpListener::bind(("127.0.0.1", PORT))
         .or_else(|error| match service {
-            // Spotify accepts any port on this PC, as long as the rest matches.
-            Service::Spotify => TcpListener::bind(("127.0.0.1", 0)),
+            // These accept any port on this PC, as long as the rest matches.
+            Service::Spotify | Service::Youtube => TcpListener::bind(("127.0.0.1", 0)),
             Service::Soundcloud => Err(error),
         })
         .map_err(|_| {

@@ -68,10 +68,9 @@ export function About() {
       <Group title="This app">
         <Row
           title="Updates"
-          text={repository ? status : "This copy was built from source, so update it the same way."}
+          text={status}
         >
-          {repository &&
-            (update.state === "available" ? (
+          {update.state === "available" ? (
               <button type="button" className="button primary small" onClick={() => open(update.url)}>
                 Download <ExternalLink size={14} />
               </button>
@@ -92,9 +91,8 @@ export function About() {
               >
                 Check for updates
               </button>
-            ))}
+            )}
         </Row>
-        {repository && (
           <Row title="Source code" text={`github.com/${repository}`}>
             <button
               type="button"
@@ -104,7 +102,6 @@ export function About() {
               GitHub <ExternalLink size={14} />
             </button>
           </Row>
-        )}
         <Row
           title="Licence"
           text="MIT. Free to use, change and share. Your music and listening history stay on this computer."

@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Audify online player</title>
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<!-- Only the services may be loaded here. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https://www.youtube.com https://w.soundcloud.com https://open.spotify.com https://embed-cdn.spotifycdn.com; style-src 'unsafe-inline'; frame-src https://www.youtube-nocookie.com https://www.youtube.com https://w.soundcloud.com https://open.spotify.com">
+<style>
+  html, body { height: 100%; margin: 0; background: #000; overflow: hidden; }
+  #stage, #stage > * { display: block; width: 100%; height: 100%; border: 0; }
+</style>
+<body>
+<div id="stage"></div>
+<script>
+"use strict";
+// The official players of YouTube, SoundCloud and Spotify, behind one set of
+// messages. Audify sends { do: "load" | "sync" | "volume" | "list" }, and
+// gets { is: "ready" | "playing" | "progress" | "paused" | "ended" | "failed" |
+// "found" | "listed" } back. Only the services' own scripts are used, and
+// their players are shown as they are. Spotify's script does not run without
+// "unsafe-eval". This page is a website of its own that cannot reach the app.
+
+const APPS = ["http://tauri.localhost", "http://localhost:1420"];
+/** How long a player may take before Audify stops waiting for it. */
+const PATIENCE = 20000;
+const stage = document.getElementById("stage");
+
+let app = null;
+let current = null; // What `load` follows.
+let volume = 100;
+
+const tell = (message) => app && window.parent.postMessage(message, app);
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+const scripts = {};
+/** Loads a service's script once, and again after a failure. */
+function script(url, ready) {
+  scripts[url] ??= new Promise((done, failed) => {
+    const element = document.createElement("script");
+    element.src = url;
+    element.onerror = () => {
+      delete scripts[url];
+      element.remove();
+      failed(new Offline());
+    };
+    ready(done, element);
+    document.head.append(element);
+  });
+  return scripts[url];
+}
+
+class Offline extends Error {}
+
+const youtube = () =>
+  script("https://www.youtube.com/iframe_api", (done) => {
+    window.onYouTubeIframeAPIReady = () => done(window.YT);
+  });
+const soundcloud = () =>
+  script("https://w.soundcloud.com/player/api.js", (done, element) => {
+    element.onload = () => done(window.SC);
+  });
+const spotify = () =>
+  script("https://open.spotify.com/embed/iframe-api/v1", (done) => {
+    window.onSpotifyIframeApiReady = done;
+  });
+
+/** An empty place for a player, which replaces the one before. */
+function place(tag = "div") {
+  const element = document.createElement(tag);
+  stage.replaceChildren(element);
+  return element;
+}
+
+function soundcloudFrame(url, play) {
+  const frame = place("iframe");
+  frame.allow = "autoplay; encrypted-media";
+  frame.title = "SoundCloud player";
+  const address = new URL("https://w.soundcloud.com/player/");
+  address.search = new URLSearchParams({
+    url, auto_play: play, visual: true, hide_related: true, show_teaser: false,
+    show_comments: false, show_reposts: false, show_user: true, buying: false,
+  });
+  frame.src = address;
+  return frame;
+}
+
+const YOUTUBE_ERRORS = {
+  2: "the link is not valid",
+  5: "YouTube could not play it here",
+  100: "it was removed from YouTube, or is private",
+  101: "its owner only allows it on YouTube itself",
+  150: "its owner only allows it on YouTube itself",
+};
+
+const youtubeOptions = (events, vars) => ({
+  host: "https://www.youtube-nocookie.com",
+  width: "100%",
+  height: "100%",
+  playerVars: {
+    playsinline: 1, rel: 0, origin: location.origin, ...vars,
+  },
+  events,
+});
+
+// ---- Playing ---------------------------------------------------------------
+
+/** Each returns { play, pause, seek, volume, where }, and calls `on` with what
+ *  happens. `where` gives the position and length in seconds. */
+const players = {
+  async youtube({ id, start, play }, on) {
+    const YT = await youtube();
+    return new Promise((ready) => {
+      const states = { 0: on.ended, 1: on.playing, 2: on.paused };
+      const player = new YT.Player(
+        place(),
+        {
+          ...youtubeOptions(
+            {
+              onReady: () => {
+                player.setVolume(volume);
+                ready({
+                  play: () => player.playVideo(),
+                  pause: () => player.pauseVideo(),
+                  seek: (seconds) => player.seekTo(seconds, true),
+                  volume: (percent) => player.setVolume(percent),
+                  where: async () => [player.getCurrentTime() || 0, player.getDuration() || 0],
+                });
+              },
+              onStateChange: ({ data }) => states[data]?.(),
+              onError: ({ data }) => on.failed(YOUTUBE_ERRORS[data] ?? "YouTube could not play it", data !== 153),
+            },
+            { autoplay: play ? 1 : 0, start: Math.floor(start) },
+          ),
+          videoId: id,
+        },
+      );
+    });
+  },
+
+  async soundcloud({ url, start, play }, on) {
+    const SC = await soundcloud();
+    const player = SC.Widget(soundcloudFrame(url, play));
+    const { READY, PLAY, PAUSE, FINISH, ERROR } = SC.Widget.Events;
+    const ask = (getter) => new Promise((done) => player[getter](done));
+    let length = 0;
+    let begun = start === 0;
+    return new Promise((ready) => {
+      player.bind(ERROR, () => on.failed("it was removed from SoundCloud, or is private", true));
+      player.bind(READY, () => {
+        player.setVolume(volume);
+        player.bind(PLAY, async () => {
+          length = (await ask("getDuration")) / 1000;
+          // It can only jump once it plays.
+          if (!begun) player.seekTo(start * 1000);
+          begun = true;
+          on.playing();
+        });
+        player.bind(PAUSE, async () => {
+          // It also pauses at the end, just before it says that it finished.
+          const position = (await ask("getPosition")) / 1000;
+          if (!length || position < length - 0.7) on.paused();
+        });
+        player.bind(FINISH, on.ended);
+        ready({
+          play: () => player.play(),
+          pause: () => player.pause(),
+          seek: (seconds) => player.seekTo(seconds * 1000),
+          volume: (percent) => player.setVolume(percent),
+          where: async () => [(await ask("getPosition")) / 1000, length],
+        });
+      });
+    });
+  },
+
+  async spotify({ id, start, play }, on) {
+    const api = await spotify();
+    return new Promise((ready) => {
+      api.createController(place(), { uri: `spotify:track:${id}`, width: "100%", height: "100%" }, (player) => {
+        let [position, length, paused] = [0, 0, true];
+        let jumped = 0; // Right after a jump, it still tells the old position.
+        const seek = (seconds) => {
+          jumped = Date.now();
+          position = seconds;
+          player.seek(Math.floor(seconds));
+        };
+        player.addListener("ready", () => {
+          ready({
+            play: () => player.resume(),
+            pause: () => player.pause(),
+            seek,
+            volume: () => {}, // There is no control for it. See `loudness.rs`.
+            where: async () => [position, length],
+          });
+          if (play) player.play();
+          if (start > 0) seek(start);
+        });
+        player.addListener("playback_update", ({ data }) => {
+          const [before, now] = [position, data.position / 1000];
+          length = data.duration / 1000;
+          if (Date.now() - jumped < 1200 && Math.abs(now - before) > 3) return;
+          position = now;
+          if (data.isBuffering) return;
+          // A song ends without a pause, or paused at either end.
+          const over =
+            length > 0 &&
+            (position >= length - 0.05 ||
+              (data.isPaused && (position >= length - 0.3 || (position === 0 && before > length - 2))));
+          const stopped = data.isPaused || over;
+          if (over && !paused) on.ended();
+          else if (stopped !== paused) (stopped ? on.paused : on.playing)();
+          paused = stopped;
+        });
+      });
+    });
+  },
+};
+
+function drop() {
+  clearInterval(current?.timer);
+  clearTimeout(current?.patience);
+  clearTimeout(current?.settling);
+  current = null;
+}
+
+/** Follows one song. What Audify asks for takes players a moment, and some
+ *  report what they did before in between. Such reports are held back until the
+ *  player has settled. */
+async function load(song) {
+  drop();
+  const mine = (current = {
+    ...song, // token, turn, play: whether it should play
+    playing: false, // whether it does
+    settled: 0, // when the last request is taken to be carried out
+    player: null,
+  });
+  const say = (is, more) => mine === current && tell({ is, token: mine.token, turn: mine.turn, ...more });
+  const report = async (is) => {
+    if (!mine.player) return;
+    const { turn } = mine;
+    const [position, duration] = await mine.player.where();
+    if (turn === mine.turn) say(is, { position, duration });
+  };
+  const changed = () => {
+    if (mine.playing === mine.play) return void report(mine.play ? "playing" : "paused");
+    const left = mine.settled - Date.now();
+    clearTimeout(mine.settling);
+    if (left > 0) {
+      mine.settling = setTimeout(changed, left);
+    } else {
+      // The user used the player's own controls.
+      mine.play = mine.playing;
+      void report(mine.play ? "playing" : "paused");
+    }
+  };
+  mine.ask = (play, patience = 1500) => {
+    mine.play = play;
+    mine.settled = Date.now() + patience;
+    clearTimeout(mine.patience);
+    if (play && !mine.playing) {
+      mine.patience = setTimeout(() => {
+        if (mine.play && !mine.playing) {
+          say("failed", { message: "The player did not start. Check your internet connection and try again.", skip: false });
+        }
+      }, PATIENCE);
+    }
+  };
+  const on = {
+    playing: () => {
+      clearTimeout(mine.patience);
+      mine.playing = true;
+      changed();
+    },
+    paused: () => {
+      if (!mine.playing) return;
+      mine.playing = false;
+      changed();
+    },
+    ended: () => {
+      if (!mine.playing) return;
+      mine.playing = false;
+      say("ended");
+    },
+    failed: (message, skip) => say("failed", { message, skip }),
+  };
+  mine.ask(song.play, PATIENCE);
+  mine.timer = setInterval(() => void (mine.playing && mine.play && report("progress")), 1000);
+  try {
+    const start = players[song.service];
+    if (!start) return on.failed("it only plays on its own website", true);
+    const player = await start(song, on);
+    if (mine !== current) return;
+    mine.player = player;
+    player.volume(volume);
+    // What happened while the player was still loading.
+    if (mine.seek !== undefined) player.seek(mine.seek);
+    mine.ask(mine.play);
+    if (mine.playing) changed();
+    if (mine.play !== mine.playing) mine.play ? player.play() : player.pause();
+  } catch (error) {
+    on.failed(
+      error instanceof Offline ? "The service could not be reached. Check your internet connection." : `The player stopped working (${error.message}).`,
+      false,
+    );
+  }
+}
+
+function sync({ turn, play, seek }) {
+  const { player } = current;
+  current.turn = turn;
+  if (seek !== null) player ? player.seek(seek) : (current.seek = seek);
+  if (play === current.play) return;
+  current.ask(play);
+  play ? player?.play() : player?.pause();
+}
+
+// ---- Reading lists ---------------------------------------------------------
+
+const lists = {
+  async youtube(source) {
+    const YT = await youtube();
+    return new Promise((done, failed) => {
+      let problem = null;
+      const look = async (player) => {
+        // The list arrives shortly after the player.
+        for (let i = 0; i < 24; i++) {
+          const ids = player.getPlaylist?.();
+          if (ids?.length) return done(ids.map((id) => ({ url: `https://www.youtube.com/watch?v=${id}` })));
+          await wait(250);
+        }
+        failed(new Error(problem ?? "This playlist is empty, private, or may not be shown outside of YouTube."));
+      };
+      new YT.Player(
+        place(),
+        youtubeOptions(
+          {
+            onReady: ({ target }) => void look(target),
+            onError: ({ data }) => (problem = data === 153 ? "YouTube did not accept the player." : null),
+          },
+          { listType: "playlist", list: source },
+        ),
+      );
+    });
+  },
+
+  async soundcloud(source, grew) {
+    const SC = await soundcloud();
+    const player = SC.Widget(soundcloudFrame(source, false));
+    const { READY, ERROR } = SC.Widget.Events;
+    await new Promise((done, failed) => {
+      player.bind(READY, done);
+      player.bind(ERROR, () => failed(new Error("SoundCloud does not show this list. It may be private or empty.")));
+    });
+    const sounds = () => new Promise((done) => player.getSounds(done));
+    // It goes on loading by itself, in steps. Once nothing has been added for a
+    // while, that was all.
+    let [best, still] = [[], 0];
+    while (still < 10) {
+      const now = await sounds();
+      const named = now.filter((s) => s.permalink_url && s.title);
+      const more = named.length > best.length;
+      // For likes, nobody knows how many there are.
+      const total = /\/users\//.test(source) ? null : now.length;
+      if (more) {
+        grew();
+        tell({ is: "found", count: named.length, total });
+      }
+      still = more ? 0 : still + 1;
+      best = named.length >= best.length ? named : best;
+      if (still >= 4 && now.length > 0 && named.length === now.length && !/\/users\//.test(source)) break;
+      await wait(500);
+    }
+    return best.map((s) => ({
+      url: s.permalink_url,
+      title: s.title,
+      artist: s.publisher_metadata?.artist || s.user?.username || null,
+      album: s.publisher_metadata?.album_title || null,
+      duration: (s.full_duration || s.duration) / 1000,
+      artworkUrl: s.artwork_url || s.user?.avatar_url || null,
+    }));
+  },
+};
+
+async function list({ service, source }) {
+  try {
+    // Long lists may take a while, as long as they keep growing.
+    let grown = Date.now();
+    const late = (async () => {
+      while (Date.now() - grown < 45000) await wait(1000);
+      throw new Error("The list took too long to load.");
+    })();
+    late.catch(() => {});
+    const songs = await Promise.race([lists[service](source, () => (grown = Date.now())), late]);
+    if (songs.length === 0) throw new Error("This list is empty or private.");
+    tell({ is: "listed", songs });
+  } catch (error) {
+    const message = error instanceof Offline ? "The service could not be reached. Check your internet connection." : error.message;
+    tell({ is: "failed", message });
+  }
+}
+
+// ---- Messages --------------------------------------------------------------
+
+window.addEventListener("message", ({ source, origin, data }) => {
+  if (source !== window.parent || !APPS.includes(origin)) return;
+  app = origin;
+  if (data.do === "hello") return tell({ is: "ready" });
+  if (data.do === "list") return void list(data);
+  if (data.do === "volume") {
+    volume = data.percent;
+    return current?.player?.volume(volume);
+  }
+  if (data.do === "load") return void load(data);
+  if (data.do === "sync" && data.token === current?.token) sync(data);
+});
+</script>
+</body>
+</html>

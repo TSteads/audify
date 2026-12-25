@@ -1,19 +1,21 @@
 //! Works out what a pasted link leads to, and what may be done with it.
 
+use serde::Serialize;
 use serde_json::Value;
 use url::Url;
 
 use super::accounts::Accounts;
 use super::soundcloud::{self, Resolved};
 use super::spotify::{self, text};
-use super::{download, http, Access, Remote, RemoteList, Service};
+use super::{download, http, youtube as youtube_api, Access, Remote, RemoteList, Service};
 use crate::error::{Error, Result};
+use crate::library::fold;
 
 #[derive(Debug, PartialEq)]
 pub enum Link {
     /// A video or song on YouTube or YouTube Music, by id.
     YouTube(String),
-    YouTubeList,
+    YouTubeList(String),
     /// Kind and id, such as "playlist" and "37i9…".
     Spotify(String, String),
     Soundcloud(String),
@@ -55,7 +57,10 @@ pub fn identify(link: &str) -> Result<Link> {
             match (query("v"), parts.as_slice()) {
                 (Some(id), _) => Link::YouTube(id),
                 (_, ["shorts" | "live" | "embed" | "v", id, ..]) => Link::YouTube(id.to_string()),
-                (_, ["playlist", ..]) => Link::YouTubeList,
+                (_, ["playlist", ..]) => match query("list") {
+                    Some(id) => Link::YouTubeList(id),
+                    None => return Err(Error::msg("Please use the link of a playlist")),
+                },
                 _ => return Err(Error::msg("Please use the link of a video or song")),
             }
         }
@@ -84,6 +89,17 @@ pub fn identify(link: &str) -> Result<Link> {
     })
 }
 
+/// The service a link belongs to, unless it is just a file on the web.
+pub fn service(link: &str) -> Option<&'static str> {
+    match identify(link).ok()? {
+        Link::YouTube(_) | Link::YouTubeList(_) => Some("youtube"),
+        Link::Spotify(..) => Some("spotify"),
+        Link::Soundcloud(_) => Some("soundcloud"),
+        Link::Archive(..) => Some("archive"),
+        Link::Direct(_) => None,
+    }
+}
+
 /// What was found, with a list to name a playlist after if there is one.
 pub struct Found {
     pub items: Vec<Remote>,
@@ -99,9 +115,17 @@ impl Found {
 pub fn look_up(accounts: &Accounts, link: &str, stop: &dyn Fn() -> bool) -> Result<Found> {
     match identify(link)? {
         Link::YouTube(id) => youtube(&id, stop).map(Found::one),
-        Link::YouTubeList => Err(Error::msg(
-            "YouTube playlists cannot be read this way. Paste the links of the songs instead, one per line.",
-        )),
+        Link::YouTubeList(id) => {
+            if !accounts.is_connected(Service::Youtube) {
+                return Err(Error::msg(
+                    "To import YouTube playlists, use “Import via browser” on the Import page.",
+                ));
+            }
+            let mut items = Vec::new();
+            let list = youtube_api::describe(accounts, &id)?;
+            youtube_api::read(accounts, "playlist", &id, stop, &mut |item, _| items.push(item))?;
+            Ok(Found { items, list: Some(list) })
+        }
         Link::Spotify(kind, id) => {
             let safe = |c: char| c.is_ascii_alphanumeric();
             if !id.chars().all(safe) || !kind.chars().all(safe) {
@@ -135,6 +159,124 @@ pub fn look_up(accounts: &Accounts, link: &str, stop: &dyn Fn() -> bool) -> Resu
         Link::Archive(item, file) => archive(&item, file.as_deref(), stop),
         Link::Direct(url) => download::probe(&url).map(Found::one),
     }
+}
+
+/// A playlist or likes that anyone may see. The service's own player lists the
+/// songs, so this works without an account.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenList {
+    pub service: &'static str,
+    /// "playlist" or "liked".
+    pub kind: &'static str,
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    /// What the player has to load.
+    pub source: String,
+}
+
+/// Returns nothing for links that `look_up` handles.
+pub fn open_list(accounts: &Accounts, link: &str) -> Result<Option<OpenList>> {
+    let stop = || false;
+    match identify(link)? {
+        Link::YouTubeList(id) if !accounts.is_connected(Service::Youtube) => {
+            if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                return Err(Error::msg("That is not a valid YouTube link"));
+            }
+            if ["LL", "LM", "WL"].contains(&id.as_str()) {
+                return Err(Error::msg(
+                    "YouTube keeps this list private. Put the songs into a playlist that is public or unlisted and use its link, or sign in to YouTube under “Import via browser”.",
+                ));
+            }
+            let url = format!("https://www.youtube.com/playlist?list={id}");
+            let info = oembed("https://www.youtube.com/oembed", &url, "playlist", &stop)?;
+            Ok(Some(OpenList {
+                service: "youtube",
+                kind: "playlist",
+                name: text(&info, "/title").unwrap_or("YouTube playlist".into()),
+                source: id.clone(),
+                id,
+                url,
+            }))
+        }
+        Link::Spotify(kind, _) if kind != "track" && !accounts.is_connected(Service::Spotify) => {
+            Err(Error::msg(
+                "Spotify only shows playlists to apps you are signed in to. Choose “Import via browser”, then Spotify.",
+            ))
+        }
+        Link::Soundcloud(link) if !accounts.is_connected(Service::Soundcloud) => {
+            soundcloud_list(&link, &stop)
+        }
+        _ => Ok(None),
+    }
+}
+
+fn soundcloud_list(link: &str, stop: &dyn Fn() -> bool) -> Result<Option<OpenList>> {
+    let address = Url::parse(link).map_err(|_| Error::msg("That is not a valid link"))?;
+    let parts: Vec<&str> = address.path_segments().into_iter().flatten().filter(|p| !p.is_empty()).collect();
+    if parts.first() == Some(&"you") {
+        return Err(Error::msg(
+            "This link only works for you. Open your own profile on SoundCloud and use its link, such as soundcloud.com/your-name.",
+        ));
+    }
+    let short = address.host_str().is_some_and(|h| h.starts_with("on."));
+    let tab = if short { None } else { parts.get(1).copied() };
+    match (parts.len(), tab) {
+        (2, Some("sets" | "albums" | "reposts")) => {
+            return Err(Error::msg("Please open one of these playlists and use its link"));
+        }
+        (2, Some("likes" | "tracks" | "popular-tracks")) => {}
+        // A single track.
+        (2, Some(_)) => return Ok(None),
+        _ => {}
+    }
+    let info = oembed("https://soundcloud.com/oembed", link, "page", stop)?;
+    let Some(source) = embedded(&text(&info, "/html").unwrap_or_default()) else {
+        return Err(Error::msg("SoundCloud does not say what is behind this link"));
+    };
+    let title = text(&info, "/title").unwrap_or("SoundCloud playlist".into());
+    let id = |kind: &str| {
+        let rest = source.split_once(&format!("/{kind}/"))?.1;
+        let id: String = rest.rsplit(':').next()?.chars().take_while(char::is_ascii_digit).collect();
+        (!id.is_empty()).then_some(id)
+    };
+    if let Some(id) = id("playlists") {
+        let owner = text(&info, "/author_name").unwrap_or_default();
+        return Ok(Some(OpenList {
+            service: "soundcloud",
+            kind: "playlist",
+            id,
+            name: title.strip_suffix(&format!(" by {owner}")).unwrap_or(&title).to_string(),
+            url: link.into(),
+            source,
+        }));
+    }
+    let Some(user) = id("users") else { return Ok(None) };
+    let own_tracks = matches!(tab, Some("tracks" | "popular-tracks"));
+    let profile = format!("https://api.soundcloud.com/users/{user}");
+    // The player shows someone's own songs for the profile itself.
+    let (kind, list, source) = if own_tracks {
+        ("playlist", "tracks", profile)
+    } else {
+        ("liked", "favorites", format!("{profile}/favorites"))
+    };
+    Ok(Some(OpenList {
+        service: "soundcloud",
+        kind,
+        id: format!("{user}:{list}"),
+        name: title,
+        url: link.into(),
+        source,
+    }))
+}
+
+/// The address inside the player that a website offers for other pages.
+fn embedded(html: &str) -> Option<String> {
+    let player = html.split("src=\"").nth(1)?.split('"').next()?.replace("&amp;", "&");
+    let player = Url::parse(&player).ok()?;
+    let source = player.query_pairs().find(|(key, _)| key == "url")?.1.into_owned();
+    source.starts_with("https://api.soundcloud.com/").then_some(source)
 }
 
 fn oembed(endpoint: &str, link: &str, what: &str, stop: &dyn Fn() -> bool) -> Result<Value> {
@@ -171,7 +313,7 @@ fn youtube(id: &str, stop: &dyn Fn() -> bool) -> Result<Remote> {
 }
 
 /// Videos are usually called "Artist - Title (Official Video)".
-fn split_video_title(title: &str, channel: &str) -> (String, Option<String>) {
+pub fn split_video_title(title: &str, channel: &str) -> (String, Option<String>) {
     let mut title = title.to_string();
     // Remove remarks about the video, but keep "(Live)" or "(Remix)".
     while let Some((start, end)) = find_remark(&title) {
@@ -187,6 +329,38 @@ fn split_video_title(title: &str, channel: &str) -> (String, Option<String>) {
         }
     }
     (title, (!channel.is_empty()).then(|| channel.into()))
+}
+
+/// Songs on SoundCloud are often called "Artist - Title [Label Release]", also
+/// where the artist is known. Without a label, a dash may mean anything, so the
+/// title then only changes if it repeats the artist.
+pub fn split_upload_title(title: &str, artist: Option<&str>) -> (String, Option<String>) {
+    let artist = artist.map(str::trim).filter(|a| !a.is_empty());
+    let (mut rest, mut released) = (title.trim(), false);
+    if let Some(start) = rest.rfind('[').filter(|_| rest.ends_with(']')) {
+        if start > 0 && rest[start..].to_lowercase().ends_with(" release]") {
+            (rest, released) = (rest[..start].trim_end(), true);
+        }
+    }
+    if let Some((first, song)) = rest.split_once(" - ") {
+        let (first, song) = (first.trim(), song.trim());
+        let known = artist.map(fold).unwrap_or_default();
+        let named = fold(first);
+        let repeats = !named.is_empty() && !known.is_empty() && {
+            let main = |names: &str| {
+                let end = names.find([',', '&']).unwrap_or(names.len());
+                fold(names[..end].split(" feat").next().unwrap_or(names))
+            };
+            named == known || main(first) == main(artist.unwrap_or_default())
+        };
+        if !song.is_empty() && repeats {
+            return (song.into(), artist.map(Into::into));
+        }
+        if !song.is_empty() && released && !first.is_empty() {
+            return (song.into(), Some(first.into()));
+        }
+    }
+    (rest.into(), artist.map(Into::into))
 }
 
 fn find_remark(title: &str) -> Option<(usize, usize)> {
@@ -380,7 +554,7 @@ mod tests {
             ("youtu.be/dQw4w9WgXcQ?si=x", yt("dQw4w9WgXcQ")),
             ("https://music.youtube.com/watch?v=abc&list=RD", yt("abc")),
             ("https://youtube.com/shorts/abc", yt("abc")),
-            ("https://www.youtube.com/playlist?list=PL1", Link::YouTubeList),
+            ("https://www.youtube.com/playlist?list=PL1", Link::YouTubeList("PL1".into())),
             (
                 "https://open.spotify.com/intl-de/track/4uLU?si=1",
                 Link::Spotify("track".into(), "4uLU".into()),
@@ -401,6 +575,17 @@ mod tests {
     }
 
     #[test]
+    fn embedded_players_say_what_they_play() {
+        let html = |url: &str| format!("<iframe src=\"https://w.soundcloud.com/player/?visual=true&url={url}&show_artwork=true\"></iframe>");
+        assert_eq!(
+            embedded(&html("https%3A%2F%2Fapi.soundcloud.com%2Fplaylists%2F18%3Fsecret_token%3Ds-a")).unwrap(),
+            "https://api.soundcloud.com/playlists/18?secret_token=s-a"
+        );
+        assert_eq!(embedded(&html("https%3A%2F%2Fexample.com%2Fplaylists%2F18")), None);
+        assert_eq!(embedded(""), None);
+    }
+
+    #[test]
     fn video_titles_are_split() {
         assert_eq!(
             split_video_title("Some Band - A Song (Official Video) [4K]", "SomeBandVEVO"),
@@ -410,6 +595,21 @@ mod tests {
             split_video_title("A Song (Live)", "Some Band - Topic"),
             ("A Song (Live)".into(), Some("Some Band".into()))
         );
+    }
+
+    #[test]
+    fn upload_titles_are_split() {
+        let split = |title: &str, artist: &str| {
+            let (title, artist) = split_upload_title(title, Some(artist));
+            format!("{} / {title}", artist.unwrap_or_default())
+        };
+        assert_eq!(split("Laeko - Know [NCS Release]", "NCS"), "Laeko / Know");
+        assert_eq!(split("Lost Sky feat. Jex - Start (Slowed) [NCS Release]", "Lost Sky, Jex"), "Lost Sky, Jex / Start (Slowed)");
+        assert_eq!(split("Covenant - The Men", "covenant"), "covenant / The Men");
+        // What the parts mean is not known here.
+        assert_eq!(split("Warhead - Original Mix", "Rebel Instinct"), "Rebel Instinct / Warhead - Original Mix");
+        assert_eq!(split("Song [2016 Remaster]", "Band"), "Band / Song [2016 Remaster]");
+        assert_eq!(split_upload_title(" Song ", None), ("Song".into(), None));
     }
 
     #[test]

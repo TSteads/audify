@@ -425,7 +425,13 @@ function EditTracksForm({ tracks }: { tracks: Track[] }) {
           <div className="field-row">{NUMBER_FIELDS.map(input)}</div>
         </div>
       </div>
-      {single && (
+      {single && tracks[0].service && (
+        <dl className="file-facts">
+          <dt>Plays from</dt>
+          <dd title={tracks[0].url ?? undefined}>{tracks[0].url}</dd>
+        </dl>
+      )}
+      {single && !tracks[0].service && (
         <dl className="file-facts">
           <dt>File</dt>
           <dd title={tracks[0].path}>{tracks[0].path}</dd>

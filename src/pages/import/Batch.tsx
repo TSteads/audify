@@ -14,6 +14,8 @@ import {
   outcome,
   putItems,
   removeImport,
+  SERVICES,
+  shareOf,
   SOURCES,
   useImports,
 } from "../../state/imports";
@@ -34,7 +36,7 @@ const VIEWS: { id: View; label: string }[] = [
   { id: "existing", label: "Already in library" },
   { id: "owned", label: "On this PC" },
   { id: "check", label: "Please check" },
-  { id: "missing", label: "Not on this PC" },
+  { id: "missing", label: "Plays online" },
   { id: "done", label: "Imported" },
   { id: "failed", label: "Failed" },
 ];
@@ -50,7 +52,8 @@ function viewOf(item: ImportItem): View {
     case "matched":
       return "owned";
     case "linked":
-      return item.kind === "artist" ? "done" : "missing";
+      if (item.kind === "artist") return "done";
+      return item.matchLevel === "check" ? "check" : "missing";
   }
   if (item.kind === "file" || item.kind === "download") {
     return isKnown(item) ? "existing" : "new";
@@ -84,14 +87,14 @@ export function BatchPage({ id, scroller }: { id: number; scroller: Scroller }) 
 
 function Head({ batch }: { batch: ImportBatch }) {
   const busy = isBusy(batch);
-  const done = batch.total - (batch.counts.ready ?? 0) - (batch.counts.working ?? 0);
-  const share = batch.state === "running" && batch.total > 0 ? done / batch.total : null;
+  const steps = useImports((s) => s.steps[batch.id]);
+  const share = shareOf(steps);
   const failed = batch.counts.failed ?? 0;
   const playlists = useLibrary((s) => s.playlists);
   const playlist = playlists.find((p) => p.id === batch.playlistId);
   return (
     <header className="page-head batch-head">
-      {(batch.artworkUrl || ["spotify", "soundcloud"].includes(batch.source)) && (
+      {(batch.artworkUrl || ["spotify", "soundcloud", "youtube"].includes(batch.source)) && (
         <Cover url={batch.artworkUrl} name={batch.name} kind="playlist" />
       )}
       <div>
@@ -113,9 +116,8 @@ function Head({ batch }: { batch: ImportBatch }) {
               <div style={share === null ? undefined : { width: `${share * 100}%` }} />
             </div>
             <span>
-              {batch.state === "reading"
-                ? "Looking and reading details…"
-                : `${done.toLocaleString()} of ${batch.total.toLocaleString()}`}
+              {batch.state === "reading" ? "Reading details" : "Importing"}
+              {steps ? ` ${steps.done.toLocaleString()} of ${steps.total.toLocaleString()}` : "…"}
             </span>
           </div>
         )}
@@ -218,7 +220,7 @@ function Review({
       </EmptyState>
     );
   }
-  const toCheck = list.filter((i) => canPick(i) && viewOf(i) === "check").length;
+  const toCheck = list.filter((i) => viewOf(i) === "check").length;
   const views = VIEWS.filter(({ id }) => counts[id]);
   return (
     <>
@@ -333,7 +335,8 @@ function Row({
   onPick: () => void;
 }) {
   const details = [item.artist, item.album].filter(Boolean).join(" · ");
-  const editable = !busy && canPick(item) && item.kind === "link";
+  // Links can still be connected with a song after the import.
+  const editable = !busy && (canPick(item) || item.status === "linked") && item.kind === "link";
   return (
     <>
       <span className="import-pick">
@@ -373,7 +376,7 @@ function Row({
             Play
           </button>
         )}
-        {item.offered && item.url && item.trackId === null && !editable && (
+        {item.offered && item.url && !editable && (
           <button
             type="button"
             className="button small"
@@ -463,7 +466,10 @@ function describe(
     case "matched":
       return { label: "On this PC", tone: "good", note: match };
     case "linked":
-      return { label: item.kind === "artist" ? "Saved" : "Link only", note: note ?? "Not on this PC" };
+      if (item.matchLevel === "check") return { label: "Is this the same?", tone: "warn", note: match };
+      return item.kind === "artist"
+        ? { label: "Saved", note }
+        : { label: "Imported", tone: "good", note: note ?? `Plays from ${SERVICES[item.service ?? "web"]}` };
     case "duplicate":
       return { label: "Skipped", note };
     case "failed":
@@ -474,7 +480,9 @@ function describe(
     return { label: item.kind === "file" ? "New" : "Can be downloaded", note };
   }
   if (item.kind === "artist") return { label: "Artist", note };
-  if (item.matchId === null) return { label: "Not on this PC", note };
+  if (item.matchId === null) {
+    return { label: "New", note: note ?? `Plays from ${SERVICES[item.service ?? "web"]}` };
+  }
   if (item.matchLevel === "check") return { label: "Is this the same?", tone: "warn", note: match };
   return { label: "On this PC", tone: "good", note: match };
 }
@@ -583,6 +591,16 @@ function Footer({
           </label>
         )}
         <div className="import-checks">
+          {songs && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={options.like}
+                onChange={(event) => patch({ like: event.target.checked })}
+              />
+              Add to Liked Songs
+            </label>
+          )}
           {(files || items.some((i) => i.kind === "download")) && (
             <label className="check">
               <input

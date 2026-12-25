@@ -12,6 +12,7 @@ import { attempt, openMenu, toastError, toggleQueue } from "../state/ui";
 import { Artwork } from "./Artwork";
 import { EmptyState, Equaliser, IconButton } from "./controls";
 import { newPlaylist, songMenu } from "./menus";
+import { panelHandle, usePanelDrop } from "./Panels";
 
 type Line =
   | { type: "heading"; text: string }
@@ -23,6 +24,7 @@ export function QueuePanel() {
   const context = usePlayer((s) => s.context);
   const [queue, setQueue] = useState<QueueView>({ items: [], index: 0 });
   const scroller = useRef<HTMLDivElement>(null);
+  const panelDrop = usePanelDrop("queue");
 
   useEffect(() => {
     let active = true;
@@ -62,8 +64,8 @@ export function QueuePanel() {
   useEffect(() => virtualizer.measure(), [queue, virtualizer]);
 
   return (
-    <aside className="queue panel" aria-label="Queue">
-      <header className="queue-head">
+    <aside className="queue panel" aria-label="Queue" {...panelDrop}>
+      <header className="queue-head" {...panelHandle("queue")}>
         <h2>Queue</h2>
         {upcoming > 0 && (
           <>

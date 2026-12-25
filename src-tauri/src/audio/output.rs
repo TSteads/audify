@@ -11,6 +11,7 @@ use cpal::{Device, ErrorKind, FromSample, SampleFormat, SizedSample, Stream, Str
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 
+use super::equaliser::{Equaliser, Tone};
 use super::Frame;
 
 pub struct Shared {
@@ -70,7 +71,7 @@ pub fn devices() -> Vec<DeviceInfo> {
 
 impl Output {
     /// `preferred` is a device id; `None` follows the Windows default.
-    pub fn open(preferred: Option<&str>, volume: f32) -> Result<Self, String> {
+    pub fn open(preferred: Option<&str>, volume: f32, tone: Arc<Tone>) -> Result<Self, String> {
         let host = cpal::default_host();
         let chosen = preferred
             .and_then(|id| id.parse().ok())
@@ -95,7 +96,7 @@ impl Output {
             volume: AtomicU32::new(volume.to_bits()),
             broken: AtomicBool::new(false),
         });
-        let callback = Callback::new(consumer, shared.clone(), config);
+        let callback = Callback::new(consumer, shared.clone(), config, tone);
         let stream = match format {
             SampleFormat::F32 => build::<f32>(&device, config, callback),
             SampleFormat::F64 => build::<f64>(&device, config, callback),
@@ -137,6 +138,8 @@ struct Callback {
     consumer: Consumer<Frame>,
     shared: Arc<Shared>,
     channels: usize,
+    tone: Arc<Tone>,
+    equaliser: Equaliser,
     /// Smoothed volume, so changes and pausing never click.
     gain: f32,
     smoothing: f32,
@@ -148,12 +151,19 @@ struct Callback {
 }
 
 impl Callback {
-    fn new(consumer: Consumer<Frame>, shared: Arc<Shared>, config: StreamConfig) -> Self {
+    fn new(
+        consumer: Consumer<Frame>,
+        shared: Arc<Shared>,
+        config: StreamConfig,
+        tone: Arc<Tone>,
+    ) -> Self {
         let rate = config.sample_rate as f32;
         Self {
             consumer,
             shared,
             channels: config.channels as usize,
+            equaliser: Equaliser::new(rate, &tone),
+            tone,
             gain: 0.0,
             smoothing: 1.0 - (-1.0 / (0.008 * rate)).exp(),
             last: [0.0; 2],
@@ -186,7 +196,7 @@ impl Callback {
             if audible {
                 match self.consumer.pop() {
                     Ok(next) => {
-                        frame = [next[0] * self.gain, next[1] * self.gain];
+                        frame = self.equaliser.apply(next, &self.tone).map(|s| s * self.gain);
                         consumed += 1;
                         self.starved = false;
                     }

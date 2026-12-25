@@ -1,11 +1,15 @@
 //! The music library: what is in it, how it is browsed and how it changes.
 
 pub mod artwork;
+pub mod credits;
 pub mod edit;
 pub mod import;
 pub mod metadata;
 pub mod queries;
+pub mod recap;
 pub mod store;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
@@ -26,6 +30,8 @@ pub struct Track {
     pub title: String,
     pub artist_id: i64,
     pub artist: String,
+    /// The artists one by one, with the guests the title names.
+    pub artists: Vec<Credit>,
     pub album_id: Option<i64>,
     pub album: Option<String>,
     pub album_artist: Option<String>,
@@ -45,6 +51,19 @@ pub struct Track {
     pub play_count: i64,
     pub last_played_at: Option<i64>,
     pub missing: bool,
+    /// Set for songs that a service plays: which online song it is, and where,
+    /// such as "youtube".
+    pub online_id: Option<i64>,
+    pub service: Option<String>,
+    /// The song's page there.
+    pub url: Option<String>,
+}
+
+/// One of the artists of a song or an album.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Credit {
+    pub id: i64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -54,6 +73,8 @@ pub struct Album {
     pub title: String,
     pub artist_id: i64,
     pub artist: String,
+    /// Only filled in for a single album.
+    pub artists: Vec<Credit>,
     pub year: Option<i64>,
     pub artwork: Option<String>,
     pub color: Option<String>,
@@ -69,6 +90,11 @@ pub struct Artist {
     pub name: String,
     pub track_count: i64,
     pub album_count: i64,
+    /// How often the user played their songs, and for how many seconds.
+    pub plays: i64,
+    pub seconds: f64,
+    /// The name could stand for several artists.
+    pub divisible: bool,
     pub artwork: Option<String>,
     pub color: Option<String>,
 }
@@ -91,6 +117,8 @@ pub enum TrackSource {
     RecentlyAdded,
     RecentlyPlayed,
     Missing,
+    /// Music files on this PC, as opposed to songs a service plays.
+    Installed,
     Genre { name: String },
     Artist { id: i64 },
     Album { id: i64 },
@@ -125,6 +153,8 @@ pub enum SortKey {
 #[serde(rename_all = "camelCase")]
 pub struct TrackIds {
     pub ids: Vec<i64>,
+    /// How many there are from each music service, and from "files".
+    pub services: BTreeMap<String, i64>,
     /// Playlist entry ids, parallel to `ids`. Only set for playlists, where the
     /// same song can appear more than once.
     pub entries: Option<Vec<i64>>,

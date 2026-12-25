@@ -244,22 +244,176 @@ const MIGRATIONS: &[&str] = &[
         image_url TEXT
     );
     "#,
+    // 3: Likes from other services, waiting for the song to be found. Once it
+    // is, the like moves on to the song itself.
+    r#"
+    ALTER TABLE online_songs ADD COLUMN liked_at INTEGER;
+    "#,
+    // 4: Online songs become songs of the library that the service's own player
+    // plays. `store::add_entries` creates them for the links saved so far.
+    r#"
+    ALTER TABLE tracks ADD COLUMN online_id INTEGER REFERENCES online_songs(id) ON DELETE CASCADE;
+    CREATE UNIQUE INDEX idx_tracks_online ON tracks(online_id) WHERE online_id IS NOT NULL;
+
+    DROP VIEW track_view;
+    CREATE VIEW track_view AS
+        SELECT t.*, ar.name AS artist, al.title AS album,
+               al.artist_id AS album_artist_id, aa.name AS album_artist,
+               COALESCE(t.artwork_id, al.artwork_id, os.artwork_url) AS art_id,
+               aw.color AS art_color,
+               os.service AS service, os.url AS url
+        FROM tracks t
+        JOIN artists ar ON ar.id = t.artist_id
+        LEFT JOIN albums al ON al.id = t.album_id
+        LEFT JOIN artists aa ON aa.id = al.artist_id
+        LEFT JOIN online_songs os ON os.id = t.online_id
+        LEFT JOIN artworks aw ON aw.id = COALESCE(t.artwork_id, al.artwork_id);
+    "#,
+    // 5: The history also knows how long each song was listened to, for the
+    // yearly look back, and outlives the songs. Plays from before only count
+    // with the least time that made them a play.
+    r#"
+    CREATE TABLE plays (
+        id         INTEGER PRIMARY KEY,
+        track_id   INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+        title      TEXT NOT NULL,
+        artist     TEXT NOT NULL,
+        album      TEXT,
+        genre      TEXT,
+        artwork    TEXT,
+        started_at INTEGER NOT NULL,
+        seconds    REAL NOT NULL
+    );
+    CREATE INDEX idx_plays_started ON plays(started_at);
+    CREATE INDEX idx_plays_track ON plays(track_id);
+
+    INSERT INTO plays (track_id, title, artist, album, genre, artwork, started_at, seconds)
+        SELECT t.id, t.title, t.artist, t.album, t.genre, t.art_id, h.played_at,
+               CASE WHEN t.duration > 0 THEN MIN(10, t.duration / 2) ELSE 10 END
+        FROM history h JOIN track_view t ON t.id = h.track_id ORDER BY h.id;
+    DROP TABLE history;
+    "#,
+    // 6: The artists of songs that several people made, one by one. All of it is
+    // worked out from the songs by `library::credits`, except for the rules.
+    r#"
+    CREATE TABLE credits (
+        track_id  INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+        artist_id INTEGER NOT NULL REFERENCES artists(id),
+        position  INTEGER NOT NULL,
+        -- 0 = artist, 1 = named in the title, 2 = only artist of the album.
+        role      INTEGER NOT NULL,
+        PRIMARY KEY (track_id, artist_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX idx_credits_artist ON credits(artist_id);
+    CREATE TABLE album_credits (
+        album_id  INTEGER NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        artist_id INTEGER NOT NULL REFERENCES artists(id),
+        position  INTEGER NOT NULL,
+        PRIMARY KEY (album_id, artist_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX idx_album_credits_artist ON album_credits(artist_id);
+
+    -- Names the user said are one artist (0) or several (1).
+    CREATE TABLE artist_rules (
+        key   TEXT PRIMARY KEY,
+        split INTEGER NOT NULL
+    );
+
+    -- Has a row while the credits are out of date.
+    CREATE TABLE credits_stale (id INTEGER PRIMARY KEY);
+    INSERT INTO credits_stale (id) VALUES (1);
+    CREATE TRIGGER credits_song_added AFTER INSERT ON tracks
+        BEGIN INSERT OR IGNORE INTO credits_stale (id) VALUES (1); END;
+    CREATE TRIGGER credits_song_changed AFTER UPDATE OF title, artist_id, album_id ON tracks
+        BEGIN INSERT OR IGNORE INTO credits_stale (id) VALUES (1); END;
+    CREATE TRIGGER credits_album_changed AFTER UPDATE OF artist_id ON albums
+        BEGIN INSERT OR IGNORE INTO credits_stale (id) VALUES (1); END;
+    "#,
 ];
+
+/// The migration that also needs code.
+const ONLINE_ENTRIES: usize = 3;
 
 pub fn run(conn: &mut Connection) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let latest = MIGRATIONS.len() as i64;
-    if current > latest {
-        return Err(Error::msg(
-            "This library was created by a newer version of Audify. Please update the app.",
-        ));
-    }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
-        let tx = conn.transaction()?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as i64 + 1)?;
-        tx.commit()?;
-        log::info!("database migrated to version {}", index + 1);
+    run_to(conn, current.max(latest))?;
+    if current < latest {
+        log::info!("database migrated from version {current} to {latest}");
     }
     Ok(())
+}
+
+/// Brings a library to a certain version.
+pub fn run_to(conn: &mut Connection, version: i64) -> Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > MIGRATIONS.len() as i64 {
+        return Err(Error::msg(
+            "This was created by a newer version of Audify. Please update the app.",
+        ));
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().take(version.max(0) as usize).skip(current as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        if index == ONLINE_ENTRIES {
+            crate::imports::store::add_entries(&tx)?;
+        }
+        tx.pragma_update(None, "user_version", index as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_links_become_songs() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for sql in &MIGRATIONS[..ONLINE_ENTRIES] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", ONLINE_ENTRIES as i64).unwrap();
+        conn.execute_batch(
+            "INSERT INTO artists (id, name, key) VALUES (1, 'Low Tide', 'low tide');
+             INSERT INTO tracks (id, path, title, artist_id, fingerprint, added_at)
+                VALUES (1, 'a', 'One', 1, '', 5), (2, 'b', 'Three', 1, '', 5);
+             INSERT INTO playlists (id, name, created_at, updated_at) VALUES (1, 'Mix', 0, 0);
+             INSERT INTO playlist_tracks (playlist_id, track_id, position, added_at, source_index)
+                VALUES (1, 1, 0, 0, 0), (1, 2, 1, 0, 2);
+             INSERT INTO online_songs (id, service, service_id, url, title, artist, added_at, liked_at, track_id)
+                VALUES (1, 'youtube', 'abc', 'u', 'Two', 'Low Tide', 7, 70, NULL),
+                       (2, 'youtube', 'ABC', 'v', 'Four', NULL, 7, NULL, NULL),
+                       (3, 'youtube', 'own', 'w', 'One', NULL, 7, NULL, 1);
+             INSERT INTO playlist_gaps (playlist_id, song_id, source_index) VALUES (1, 1, 1), (1, 2, 3);",
+        )
+        .unwrap();
+        run(&mut conn).unwrap();
+        let rows: Vec<(String, Option<String>, Option<i64>)> = conn
+            .prepare(
+                "SELECT t.title, t.service, t.liked_at FROM playlist_tracks p
+                 JOIN track_view t ON t.id = p.track_id WHERE p.playlist_id = 1 ORDER BY p.position",
+            )
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        let service = Some("youtube".to_string());
+        assert_eq!(
+            rows,
+            [
+                ("One".into(), None, None),
+                ("Two".into(), service.clone(), Some(70)),
+                ("Three".into(), None, None),
+                ("Four".into(), service, None),
+            ]
+        );
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)).unwrap()
+        };
+        assert_eq!((count("tracks"), count("playlist_gaps")), (4, 0));
+    }
 }

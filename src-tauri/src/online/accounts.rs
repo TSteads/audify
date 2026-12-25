@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::oauth::{self, Client, RefreshError, Tokens};
-use super::{http, secrets, soundcloud, spotify, RemoteList, Service};
+use super::{http, secrets, soundcloud, spotify, youtube, RemoteList, Service};
 use crate::db::{now_ms, Db};
 use crate::error::{Error, Result};
 
@@ -17,8 +17,8 @@ use crate::error::{Error, Result};
 fn built_in(service: Service) -> Option<&'static str> {
     match service {
         Service::Spotify => option_env!("AUDIFY_SPOTIFY_CLIENT_ID"),
-        // SoundCloud also needs a secret, which must not be put in an app.
-        Service::Soundcloud => None,
+        // These also need a secret, which must not be put in an app.
+        Service::Soundcloud | Service::Youtube => None,
     }
     .filter(|id| !id.is_empty())
 }
@@ -129,7 +129,7 @@ impl Accounts {
     fn client(service: Service, record: &Record) -> Option<Client> {
         if !record.client_id.is_empty() {
             let secret = record.sealed.secret.clone();
-            if service == Service::Soundcloud && secret.is_none() {
+            if service.needs_secret() && secret.is_none() {
                 return None;
             }
             return Some(Client { id: record.client_id.clone(), secret });
@@ -144,7 +144,7 @@ impl Accounts {
             name: service.name(),
             ready: Self::client(service, &record).is_some(),
             built_in: record.client_id.is_empty() && built_in(service).is_some(),
-            needs_secret: service == Service::Soundcloud,
+            needs_secret: service.needs_secret(),
             redirect_uri: oauth::redirect_uri(oauth::PORT),
             connecting: self.connecting.lock().as_ref().is_some_and(|(s, _)| *s == service),
             connected: record.sealed.access.is_some(),
@@ -170,10 +170,10 @@ impl Accounts {
         if id.is_empty() {
             return Err(Error::msg("Please enter the client ID"));
         }
-        if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if !id.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c)) {
             return Err(Error::msg("That does not look like a client ID"));
         }
-        if service == Service::Soundcloud && secret.is_none() {
+        if service.needs_secret() && secret.is_none() {
             return Err(Error::msg("Please enter the client secret as well"));
         }
         self.save(
@@ -214,6 +214,7 @@ impl Accounts {
         let profile = match service {
             Service::Spotify => spotify::profile(self),
             Service::Soundcloud => soundcloud::profile(self),
+            Service::Youtube => youtube::profile(self),
         };
         match profile {
             Ok(profile) => {
@@ -250,6 +251,14 @@ impl Accounts {
                         "https://api.soundcloud.com/disconnect",
                         &format!("OAuth {token}"),
                     )
+                })
+                .is_ok_and(|answer| answer.status.is_success()),
+            // Withdrawing the refresh token ends everything given with it.
+            Service::Youtube => self
+                .load(service)
+                .and_then(|record| {
+                    let token = record.sealed.refresh.or(record.sealed.access).unwrap_or_default();
+                    http::post_form("https://oauth2.googleapis.com/revoke", &[("token", &token)])
                 })
                 .is_ok_and(|answer| answer.status.is_success()),
         };
@@ -309,7 +318,7 @@ impl Accounts {
     /// Fetches from a service's API, renewing the sign-in when needed.
     pub fn get(&self, service: Service, url: &str, stop: &dyn Fn() -> bool) -> Result<Value> {
         let scheme = match service {
-            Service::Spotify => "Bearer",
+            Service::Spotify | Service::Youtube => "Bearer",
             Service::Soundcloud => "OAuth",
         };
         let token = self.token(service)?;
@@ -340,6 +349,13 @@ impl Accounts {
                         "The owner of the client ID needs Spotify Premium, and other people have to be \
                          added under User Management in the Spotify dashboard.",
                     Service::Soundcloud => "The owner may have made it private.",
+                    Service::Youtube => match youtube::reason(&answer.body) {
+                        Some("quotaExceeded" | "dailyLimitExceeded" | "rateLimitExceeded") =>
+                            "Your key has reached its limit for today. Please try again tomorrow.",
+                        Some("accessNotConfigured") =>
+                            "Please turn on the YouTube Data API v3 for your Google project.",
+                        _ => "Please connect again and allow Audify to view your YouTube account.",
+                    },
                 }
             ),
             404 => format!(
@@ -355,6 +371,7 @@ impl Accounts {
         match service {
             Service::Spotify => spotify::lists(self),
             Service::Soundcloud => soundcloud::lists(self),
+            Service::Youtube => youtube::lists(self),
         }
     }
 }
@@ -376,12 +393,13 @@ mod tests {
         assert!(!accounts.view(Service::Soundcloud).unwrap().ready);
         assert!(accounts.configure(Service::Soundcloud, "abc", None).is_err());
         assert!(accounts.configure(Service::Spotify, "not an id!", None).is_err());
+        accounts.configure(Service::Youtube, "1-a_b.apps.googleusercontent.com", Some("s")).unwrap();
         accounts.configure(Service::Soundcloud, " abc ", Some("very-secret")).unwrap();
         let view = accounts.view(Service::Soundcloud).unwrap();
         assert!(view.ready && !view.connected);
         assert_eq!(view.client_id, "abc");
         let sealed: Vec<u8> =
-            db.lock().query_row("SELECT sealed FROM accounts", [], |r| r.get(0)).unwrap();
+            db.lock().query_row("SELECT sealed FROM accounts WHERE service = 'soundcloud'", [], |r| r.get(0)).unwrap();
         assert!(!sealed.windows(11).any(|w| w == b"very-secret"));
         assert!(accounts.get(Service::Soundcloud, "https://x", &|| false).is_err());
     }

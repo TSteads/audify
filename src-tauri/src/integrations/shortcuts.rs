@@ -13,6 +13,8 @@ use super::windows::{show_main, toggle_mini};
 use crate::settings::Settings;
 use crate::App;
 
+const SEEK_STEP: f64 = 5.0;
+
 /// Registered shortcut id to action name.
 #[derive(Default)]
 struct Registered(Mutex<HashMap<u32, String>>);
@@ -43,6 +45,8 @@ fn run(app: &AppHandle, action: &str) {
         "previous" => player.previous(),
         "volumeUp" => player.change_volume(0.05),
         "volumeDown" => player.change_volume(-0.05),
+        "seekForward" => player.seek_by(SEEK_STEP),
+        "seekBack" => player.seek_by(-SEEK_STEP),
         "mute" => player.toggle_mute(),
         "shuffle" => player.toggle_shuffle(),
         "repeat" => player.cycle_repeat(),
@@ -54,7 +58,7 @@ fn run(app: &AppHandle, action: &str) {
         "miniPlayer" => {
             let _ = toggle_mini(app);
         }
-        // Search and queue live in the main window.
+        // The pages, search and the queue live in the main window.
         other => {
             show_main(app);
             let _ = app.emit("action", other);

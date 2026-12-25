@@ -188,7 +188,7 @@ impl Library {
     pub fn load(conn: &Connection) -> Result<Self> {
         let mut stmt = conn.prepare(
             "SELECT t.id, t.title, ar.name, t.duration FROM tracks t
-             JOIN artists ar ON ar.id = t.artist_id WHERE t.missing = 0",
+             JOIN artists ar ON ar.id = t.artist_id WHERE t.missing = 0 AND t.online_id IS NULL",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get(3)?))
@@ -207,6 +207,28 @@ impl Library {
             library.songs.push(Song { id, title, artists, duration });
         }
         Ok(library)
+    }
+
+    /// Finds a song that a service describes in its own way.
+    pub fn find_online(
+        &self,
+        service: &str,
+        title: &str,
+        artist: Option<&str>,
+        duration: Option<f64>,
+    ) -> Option<(i64, Level)> {
+        let found = self.find(title, artist, duration);
+        if service != "soundcloud" || matches!(found, Some((_, Level::Good))) {
+            return found;
+        }
+        // Tracks are often called "Artist - Title" and uploaded by someone else.
+        let split = title
+            .split_once(" - ")
+            .and_then(|(artist, title)| self.find(title, Some(artist), duration));
+        match split {
+            Some((_, Level::Good)) => split,
+            _ => found.or(split),
+        }
     }
 
     pub fn find(
@@ -328,6 +350,9 @@ mod tests {
         assert_eq!(l.find("Harbour", Some("Someone Else"), Some(190.0)), None);
         assert_eq!(l.find("Summer Night", Some("Low Tide"), Some(180.0)), None);
         assert_eq!(l.find("Harbour", None, None), check(1));
+        let uploaded = |service| l.find_online(service, "Low Tide - Harbour", Some("Some Label"), Some(200.0));
+        assert_eq!(uploaded("soundcloud"), Some((1, Level::Good)));
+        assert_eq!(uploaded("spotify"), None);
     }
 
     #[test]

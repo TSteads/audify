@@ -1,8 +1,9 @@
 /** Pages about one album, artist, playlist or genre. */
-import { Ellipsis, ListMusic, ListPlus, Music2, Pencil, Save, Shuffle, Tag } from "lucide-react";
+import { Ellipsis, ListMusic, ListPlus, Music2, Pencil, Save, Shuffle, Tag, Users } from "lucide-react";
 import { type ReactNode, useDeferredValue, useState } from "react";
 
 import type { Scroller } from "../App";
+import { ArtistLinks } from "../components/ArtistLinks";
 import { Artwork, PlaylistArtwork } from "../components/Artwork";
 import { AlbumCard, Shelf } from "../components/Cards";
 import { EmptyState, IconButton, Loading, PlayButton } from "../components/controls";
@@ -10,14 +11,13 @@ import { albumMenu, collectionMenu, playlistMenu } from "../components/menus";
 import { TrackList } from "../components/TrackList";
 import { api } from "../lib/api";
 import { count, length } from "../lib/format";
-import type { Sort, SortKey, OnlineSong } from "../lib/types";
+import type { Sort, SortKey } from "../lib/types";
 import { usePlaylist, useQuery } from "../state/library";
 import { navigate } from "../state/nav";
 import { player, usePlayer } from "../state/player";
 import { useSetting } from "../state/settings";
-import { attempt, openDialog, openMenuBelow } from "../state/ui";
-import { OnlineRow } from "./import/Online";
-import { FilterField, PageBanner, PageError, Songs } from "./Library";
+import { attempt, type MenuItem, openDialog, openMenuBelow } from "../state/ui";
+import { FilterField, PageBanner, PageError, type SortOption, Songs } from "./Library";
 
 /** A large header, tinted with a colour from the artwork. */
 function Hero({
@@ -65,7 +65,7 @@ export function AlbumPage({ id, scroller }: { id: number; scroller: Scroller }) 
   if (album.error) return <PageError message={album.error} />;
   if (album.data === undefined) return <Loading />;
   if (album.data === null) return <NotFound what="album" />;
-  const { title, artist, artistId, year, artwork, color, trackCount, duration } = album.data;
+  const { title, artist, artists, year, artwork, color, trackCount, duration } = album.data;
   return (
     <>
       <Hero
@@ -74,13 +74,7 @@ export function AlbumPage({ id, scroller }: { id: number; scroller: Scroller }) 
         color={color}
         artwork={<Artwork id={artwork} name={title} kind="album" size="large" />}
       >
-        <button
-          type="button"
-          className="text-link strong"
-          onClick={() => navigate({ page: "artist", id: artistId })}
-        >
-          {artist}
-        </button>
+        <ArtistLinks artists={artists} name={artist} className="strong" />
         {year && <span>{year}</span>}
         <span>{count(trackCount, "song")}</span>
         <span>{length(duration)}</span>
@@ -109,14 +103,36 @@ export function AlbumPage({ id, scroller }: { id: number; scroller: Scroller }) 
   );
 }
 
+const ARTIST_SORTS: SortOption[] = [
+  { label: "Most popular", sort: null },
+  { label: "Title", sort: { key: "title", desc: false } },
+  { label: "Album", sort: { key: "album", desc: false } },
+  { label: "Recently added", sort: { key: "addedAt", desc: true } },
+];
+
 export function ArtistPage({ id, scroller }: { id: number; scroller: Scroller }) {
-  const artist = useQuery(`artist:${id}`, () => api.artist(id), ["tracks"]);
+  const artist = useQuery(`artist:${id}`, () => api.artist(id), ["tracks", "history"]);
   const albums = useQuery(`artist-albums:${id}`, () => api.artistAlbums(id), ["tracks"]);
   if (artist.error) return <PageError message={artist.error} />;
   if (artist.data === undefined) return <Loading />;
   if (artist.data === null) return <NotFound what="artist" />;
-  const { name, trackCount, albumCount, artwork, color } = artist.data;
+  const { name, trackCount, albumCount, artwork, color, plays, seconds, divisible } = artist.data;
   const source = { type: "artist", id } as const;
+  const split: MenuItem[] = divisible
+    ? [
+        { type: "separator" },
+        {
+          label: "Show as separate artists",
+          icon: <Users size={16} />,
+          run: () =>
+            void attempt(
+              api.splitArtist(id, true).then((first) => {
+                if (first !== null) navigate({ page: "artist", id: first }, { replace: true });
+              }),
+            ),
+        },
+      ]
+    : [];
   return (
     <>
       <Hero
@@ -128,6 +144,8 @@ export function ArtistPage({ id, scroller }: { id: number; scroller: Scroller })
       >
         <span>{count(trackCount, "song")}</span>
         {albumCount > 0 && <span>{count(albumCount, "album")}</span>}
+        <span title="How often you played these songs in Audify">{count(plays, "play")}</span>
+        {seconds >= 60 && <span>{length(seconds)} listened</span>}
       </Hero>
       {albums.data && albums.data.length > 0 && (
         <Shelf title="Albums">
@@ -143,6 +161,7 @@ export function ArtistPage({ id, scroller }: { id: number; scroller: Scroller })
         label={name}
         columns={["album", "plays"]}
         topics={["tracks", "history"]}
+        sorts={ARTIST_SORTS}
         scroller={scroller}
         empty={<NotFound what="artist" />}
         tools={
@@ -151,7 +170,10 @@ export function ArtistPage({ id, scroller }: { id: number; scroller: Scroller })
             size={20}
             label="More options"
             onClick={(event) =>
-              openMenuBelow(event.currentTarget, collectionMenu(source, `artist:${id}`, name))
+              openMenuBelow(event.currentTarget, [
+                ...collectionMenu(source, `artist:${id}`, name),
+                ...split,
+              ])
             }
           />
         }
@@ -195,7 +217,6 @@ export function PlaylistPage({ id, scroller }: { id: number; scroller: Scroller 
   );
   const [shown, setShown] = useState(data);
   if (data && data !== shown) setShown(data);
-  const { data: gaps } = useQuery(`gaps:${id}`, () => api.onlineSongs(id), ["tracks", "playlists"]);
 
   const key = `playlist:${id}`;
   const isCurrent = usePlayer((s) => s.context?.key === key && s.track !== null);
@@ -235,7 +256,7 @@ export function PlaylistPage({ id, scroller }: { id: number; scroller: Scroller 
         <PlayButton
           playing={playing}
           disabled={ids.length === 0}
-          onClick={() => (isCurrent ? player.toggle() : player.play(ids, 0, context, false))}
+          onClick={() => (isCurrent ? player.toggle() : player.play(ids, undefined, context))}
         />
         <button
           type="button"
@@ -307,7 +328,7 @@ export function PlaylistPage({ id, scroller }: { id: number; scroller: Scroller 
         <EmptyState icon={ListMusic} title="No matches">
           Nothing in this playlist matches “{filter}”.
         </EmptyState>
-      ) : gaps?.length ? null : (
+      ) : (
         <EmptyState
           icon={ListPlus}
           title="This playlist is empty"
@@ -324,35 +345,6 @@ export function PlaylistPage({ id, scroller }: { id: number; scroller: Scroller 
           Drag songs onto the playlist in the sidebar, or drop files from Explorer right here.
         </EmptyState>
       )}
-      {!filter && gaps && gaps.length > 0 && <Gaps playlist={id} songs={gaps} />}
     </>
-  );
-}
-
-/** Songs of an imported playlist that are not on this PC. */
-function Gaps({ playlist, songs }: { playlist: number; songs: OnlineSong[] }) {
-  const [limit, setLimit] = useState(20);
-  return (
-    <section className="gaps">
-      <h2 className="section-title">Not on this PC</h2>
-      <p>
-        {count(songs.length, "song")} of this playlist {songs.length === 1 ? "has" : "have"} no file
-        here. Add your own copy to the library and it takes its place in the playlist.
-      </p>
-      {songs.slice(0, limit).map((song) => (
-        <div key={song.id} className="online-row">
-          <OnlineRow
-            song={song}
-            removeLabel="Remove from this playlist"
-            onRemove={() => void attempt(api.removeGap(playlist, song.id))}
-          />
-        </div>
-      ))}
-      {songs.length > limit && (
-        <button type="button" className="quiet-button" onClick={() => setLimit(limit + 100)}>
-          Show more
-        </button>
-      )}
-    </section>
   );
 }

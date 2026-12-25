@@ -4,6 +4,7 @@
 
 pub mod decoder;
 pub mod engine;
+pub mod equaliser;
 mod output;
 mod resampler;
 pub mod waveform;
